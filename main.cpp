@@ -108,13 +108,14 @@ class App {
         ball.position = {0.8f,0.8f,0.8f}; 
         ball.size = {1.2f,1.2f,1.2f};
 
-        CSGNode* root = MakeOp(DIFFERENCE, MakeLeaf(cube), MakeLeaf(ball));
+        CSGNode* root = MakeOp(UNION, MakeLeaf(cube), MakeLeaf(ball));
+        root->GenMesh();
         while (!WindowShouldClose()) {
             BeginDrawing();
             ClearBackground(SKYBLUE);
             UpdateCamera(&camera,CAMERA_FREE);
             BeginMode3D(camera);
-            DrawGrid(10,1);
+            root->RenderMesh();
             EndMode3D();
             EndDrawing();
         }
