@@ -27,47 +27,45 @@ struct CSGNode {
     bool isLeaf;
     Primitive primitive;
     CSGNode* left, *right; 
+    bool containsChildren = true;
     Mesh mesh;
     Model model;
     bool uploadedMesh = false;
     void GenMesh() {
-        switch (primitive.shape) {
-                
-            case SPHERE:
-                mesh = GenMeshSphere(primitive.size.x,16,16);
-            break;
-            case BOX: 
-                mesh = GenMeshCube(primitive.size.x,primitive.size.y,primitive.size.z);
-            break;
-            case CYLINDER: 
-                mesh = GenMeshCylinder(primitive.size.x,primitive.size.y,primitive.size.y);
-            break;
-            //currently unused
-            case CONE: 
-            
-            break;
-            case PLANE: 
-            
-            break;
-            case TORUS: 
-            
-            break;
-            case CAPSULE: 
-            
-            break;
-            case ELLIPSOID: 
-            
-            break;
-            case POLYGON: 
-            
-            break;
+        if (!isLeaf) {
+            if (left)  left->GenMesh();
+            if (right) right->GenMesh();
+            return;
         }
+        primitive.shape = SPHERE;
+        switch (primitive.shape) {
+            case SPHERE:
+                printf("Sphere\n");
+                mesh = GenMeshSphere(primitive.size.x, 16, 16);
+                break;
+            case BOX:
+                printf("Box\n");
+                mesh = GenMeshCube(primitive.size.x, primitive.size.y, primitive.size.z);
+                break;
+            case CYLINDER:
+                printf("Cylinder\n");
+                mesh = GenMeshCylinder(primitive.size.x, primitive.size.y, 16);
+                break;
+            case TORUS:
+                mesh = GenMeshTorus(primitive.size.x,primitive.size.y,10,10);
+                printf("Torus\n");
+            default:
+                printf("Default\n");
+                return;
+        }
+        
+        model = LoadModelFromMesh(mesh);
     }
     void RenderMesh() {
-        if (!uploadedMesh) return;
-        DrawModel(model,{0,0,0},1,RED);
+        DrawModel(model,{0,10,0},1,RED);
     }
 };
+
 CSGNode* MakeLeaf(Primitive p) {
     CSGNode* n = new CSGNode{};
     n->isLeaf = true;
@@ -84,6 +82,7 @@ CSGNode* MakeOp(Op op, CSGNode* a, CSGNode* b) {
     n->right = b;
     return n;
 }
+
 class App {
     Camera camera;
     
@@ -100,7 +99,7 @@ class App {
     }
     void Run() {
         Primitive cube{}; 
-        cube.shape = BOX;    
+        cube.shape = SPHERE;    
         cube.position = {0,0,0}; 
         cube.size = {2,2,2};
         Primitive ball{}; 
@@ -108,13 +107,22 @@ class App {
         ball.position = {0.8f,0.8f,0.8f}; 
         ball.size = {1.2f,1.2f,1.2f};
 
+        Primitive torus{}; 
+        ball.shape = TORUS; 
+        ball.position = {0.8f,1.8f,0.8f}; 
+        ball.size = {1.2f,1.2f,1.2f};
+
         CSGNode* root = MakeOp(UNION, MakeLeaf(cube), MakeLeaf(ball));
+        CSGNode *rootlevel2 = MakeOp(UNION,MakeLeaf(torus),MakeLeaf(torus));
+        root->left = rootlevel2;
+
         root->GenMesh();
         while (!WindowShouldClose()) {
             BeginDrawing();
             ClearBackground(SKYBLUE);
             UpdateCamera(&camera,CAMERA_FREE);
             BeginMode3D(camera);
+            DrawGrid(10,1);
             root->RenderMesh();
             EndMode3D();
             EndDrawing();
