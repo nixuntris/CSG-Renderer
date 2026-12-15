@@ -5,6 +5,7 @@
 #include <cinttypes>
 #include <math.h>
 #include "rlgl.h"
+#include "raymath.h"
 #define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
 enum PRIMITIVE_TYPE {
     SPHERE = 0,
@@ -50,7 +51,7 @@ struct CSGNode {
         }
         return {minA,maxA};
     }
-    static Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b) {
+    static Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b, float res = 10.0f) {
         BoundingBox boxA = GetBoundingBoxOfMesh(a);
         BoundingBox boxB = GetBoundingBoxOfMesh(b);
         printf("Min A x: %f Min A y: %f Min A z: %f \n",boxA.min.x,boxA.min.y,boxA.min.z);
@@ -68,81 +69,131 @@ struct CSGNode {
         double maxX = std::max(boxA.max.x,boxB.max.x);
         double maxY = std::max(boxA.max.y,boxB.max.y);
         double maxZ = std::max(boxA.max.z,boxB.max.z);
-        int width  = (int)std::ceil(maxX - minX) + 1;
-        int height = (int)std::ceil(maxY - minY) + 1;
-        int depth  = (int)std::ceil(maxZ - minZ) + 1;
-        uint8_t *voxels = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
+        int width  = (int)std::ceil((maxX - minX) * res) + 1;
+        int height = (int)std::ceil((maxY - minY) * res) + 1;
+        int depth  = (int)std::ceil((maxZ - minZ) * res) + 1;
+        uint8_t *voxelsA = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
+        uint8_t *voxelsB = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
         for (int i = 0; i < int(width)*int(height)*int(depth); i++) {
-            voxels[i] = 0;
+            voxelsA[i] = 0;
+            voxelsB[i] = 0;
         }
-        for (int i = 0; i < a.vertexCount; i++) {
-            int aX = a.vertices[i*3] + offsetX;
-            int aY = a.vertices[i*3+1] + offsetY;
-            int aZ = a.vertices[i*3+2] + offsetZ;
-            voxels[(int)INDEX(aX,aY,aZ,width,height,depth)] = 1;
-        }
-        int interesectCount = 0;
-        for (int i = 0; i < b.vertexCount; i++) {
-            int bX = b.vertices[i*3] + offsetX;
-            int bY = b.vertices[i*3+1] + offsetY;
-            int bZ = b.vertices[i*3+2] + offsetZ;
-            if (voxels[(int)INDEX(bX,bY,bZ,width,height,depth)]==1) {
-                voxels[(int)INDEX(bX,bY,bZ,width,height,depth)] = 3;
-                interesectCount++;
-            }
-            else if (voxels[(int)INDEX(bX,bY,bZ,width,height,depth)]==0) {
-                voxels[(int)INDEX(bX,bY,bZ,width,height,depth)] = 2;
-            }
-        }
-        printf("width: %f height: %f depth: %f \n", width,height,depth);
-        printf("Interesect count: %d \n", interesectCount);
+        
+        for (int i = 0; i < a.vertexCount/3; i++) {
+            Vector3 pointA = {a.vertices[(i*3)*3] + offsetX, a.vertices[(i*3)*3+1] + offsetY, a.vertices[(i*3)*3+2] + offsetZ};
+            Vector3 pointB = {a.vertices[(i*3+1)*3] + offsetX,a.vertices[(i*3+1)*3+1] + offsetY, a.vertices[(i*3+1)*3+2] + offsetZ};
+            Vector3 pointC = {a.vertices[(i*3+2)*3] + offsetX,a.vertices[(i*3+2)*3+1] + offsetY, a.vertices[(i*3+2)*3+2] + offsetZ};
+            float ab = Vector3Distance(pointA, pointB);
+            float ac = Vector3Distance(pointA, pointC);
+            float bc = Vector3Distance(pointB, pointC);
+            int steps = std::max(1, (int)ceilf(std::max(ab, std::max(ac, bc)) * 2.0f * res));
 
-        std::vector<float> vertices;
-        std::vector<unsigned char> colors;
-        for (int i = 0; i < a.vertexCount; i += 3) {
-            bool keep = true;
-            for (int j = 0; j < 3; j++) {
-                int x = a.vertices[(i+j)*3]   + offsetX;
-                int y = a.vertices[(i+j)*3+1] + offsetY;
-                int z = a.vertices[(i+j)*3+2] + offsetZ;
-                if (voxels[(int)INDEX(x,y,z,width,height,depth)] != 3)
-                    keep = false;
-            }
-            if (keep) {
-                for (int j = 0; j < 9; j++)
-                    vertices.push_back(a.vertices[i*3+j]);
-                for (int j = 0; j < 12; j++)
-                    colors.push_back(a.colors ? a.colors[i*4+j] : 255);
-            }
-        }
-        for (int i = 0; i < b.vertexCount; i += 3) {
-            bool keep = true;
-            for (int j = 0; j < 3; j++) {
-                int x = b.vertices[(i+j)*3]   + offsetX;
-                int y = b.vertices[(i+j)*3+1] + offsetY;
-                int z = b.vertices[(i+j)*3+2] + offsetZ;
-                if (voxels[(int)INDEX(x,y,z,width,height,depth)] != 3)
-                    keep = false;
-            }
-            if (keep) {
-                for (int j = 2; j >= 0; j--) {
-                    for (int k = 0; k < 3; k++)
-                        vertices.push_back(b.vertices[(i+j)*3+k]);
-                    for (int k = 0; k < 4; k++)
-                        colors.push_back(b.colors ? b.colors[(i+j)*4+k] : 255);
+            for (int u = 0; u <= steps; u++) {
+                for (int v = 0; v <= steps - u; v++) {
+                    float s = (float)u / steps;
+                    float t = (float)v / steps;
+                    float w = 1.0f - s - t;
+                    int x = (pointA.x * w + pointB.x * s + pointC.x * t) * res;
+                    int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
+                    int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
+                    if (x >= 0 && x < width &&
+                        y >= 0 && y < height &&
+                        z >= 0 && z < depth)
+                        voxelsA[INDEX(x,y,z,width,height,depth)] = 1;
                 }
             }
         }
+
+        for (int i = 0; i < b.vertexCount/3; i++) {
+            Vector3 pointA = {b.vertices[(i*3)*3] + offsetX, b.vertices[(i*3)*3+1] + offsetY, b.vertices[(i*3)*3+2] + offsetZ};
+            Vector3 pointB = {b.vertices[(i*3+1)*3] + offsetX, b.vertices[(i*3+1)*3+1] + offsetY, b.vertices[(i*3+1)*3+2] + offsetZ};
+            Vector3 pointC = {b.vertices[(i*3+2)*3] + offsetX, b.vertices[(i*3+2)*3+1] + offsetY, b.vertices[(i*3+2)*3+2] + offsetZ};
+            float ab = Vector3Distance(pointA, pointB);
+            float ac = Vector3Distance(pointA, pointC);
+            float bc = Vector3Distance(pointB, pointC);
+            int steps = std::max(1, (int)ceilf(std::max(ab, std::max(ac, bc)) * 2.0f * res));
+
+            for (int u = 0; u <= steps; u++) {
+                for (int v = 0; v <= steps - u; v++) {
+                    float s = (float)u / steps;
+                    float t = (float)v / steps;
+                    float w = 1.0f - s - t;
+                    int x = (pointA.x * w + pointB.x * s + pointC.x * t) * res;
+                    int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
+                    int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
+
+                    if (x >= 0 && x < width &&
+                        y >= 0 && y < height &&
+                        z >= 0 && z < depth)
+                        voxelsB[INDEX(x,y,z,width,height,depth)] = 2;
+                }
+            }
+        }
+
+        std::vector<float> vertices;
+        std::vector<unsigned char> colors;
+
+        Mesh cube = GenMeshCube(1.0f, 1.0f, 1.0f);
+
+        for (int z = 0; z < depth; z++) {
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int idx = INDEX(x,y,z,width,height,depth);
+
+                    int value = voxelsA[idx] | voxelsB[idx];
+
+                    if (value == 0) continue;
+
+                    Color color = value == 3 ? GREEN :
+                                value == 2 ? RED : BLUE;
+
+                    const int corners[8][3] = {
+                        {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
+                        {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
+                    };
+
+                    const int faces[6][6] = {
+                        {0,3,2, 0,2,1},
+                        {4,5,6, 4,6,7},
+                        {0,4,7, 0,7,3},
+                        {1,2,6, 1,6,5},
+                        {0,1,5, 0,5,4},
+                        {3,7,6, 3,6,2}
+                    };
+
+                    for (int f = 0; f < 6; f++) {
+                        for (int i = 0; i < 6; i++) {
+                            int v = faces[f][i];
+                            vertices.push_back((x + corners[v][0]) / res - offsetX);
+                            vertices.push_back((y + corners[v][1]) / res - offsetY);
+                            vertices.push_back((z + corners[v][2]) / res - offsetZ);
+
+                            colors.push_back(color.r);
+                            colors.push_back(color.g);
+                            colors.push_back(color.b);
+                            colors.push_back(color.a);
+                        }
+                    }
+                }
+            }
+        }
+
+        UnloadMesh(cube);
+        MemFree(voxelsA);
+        MemFree(voxelsB);
+
         Mesh out{};
+
         out.vertexCount = vertices.size() / 3;
-        printf("Out: %d Combined: %d \n", out.vertexCount, a.vertexCount+b.vertexCount);
         out.triangleCount = out.vertexCount / 3;
+
+        if (out.vertexCount == 0) return out;
+
         out.vertices = (float*)MemAlloc(vertices.size() * sizeof(float));
-        memcpy(out.vertices, vertices.data(),
-            vertices.size() * sizeof(float));
         out.colors = (unsigned char*)MemAlloc(colors.size());
+
+        memcpy(out.vertices, vertices.data(), vertices.size() * sizeof(float));
         memcpy(out.colors, colors.data(), colors.size());
-        UploadMesh(&out, false);
         return out;
     }
     static Mesh IntersectMeshes(const Mesh& a, const Mesh& b) {
