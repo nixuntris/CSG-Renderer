@@ -5,6 +5,7 @@
 #include <cinttypes>
 #include <math.h>
 #include "rlgl.h"
+#include <queue>
 #include "raymath.h"
 #define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
 enum PRIMITIVE_TYPE {
@@ -39,9 +40,9 @@ struct CSGNode {
         Vector3 minA = {100000, 100000,100000};
         Vector3 maxA = {-100000,-100000,-100000};
         for (int i = 0; i < a.vertexCount; i++) {
-            int x = a.vertices[i*3];
-            int y = a.vertices[i*3+1];
-            int z = a.vertices[i*3+2];
+            float x = a.vertices[i*3];
+            float y = a.vertices[i*3+1];
+            float z = a.vertices[i*3+2];
             if (x<minA.x) minA.x = x;
             if (y<minA.y) minA.y = y;
             if (z<minA.z) minA.z = z;
@@ -51,7 +52,7 @@ struct CSGNode {
         }
         return {minA,maxA};
     }
-    static Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b, float res = 10.0f) {
+    static Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b, float res = 50.0f) {
         BoundingBox boxA = GetBoundingBoxOfMesh(a);
         BoundingBox boxB = GetBoundingBoxOfMesh(b);
         printf("Min A x: %f Min A y: %f Min A z: %f \n",boxA.min.x,boxA.min.y,boxA.min.z);
@@ -69,16 +70,57 @@ struct CSGNode {
         double maxX = std::max(boxA.max.x,boxB.max.x);
         double maxY = std::max(boxA.max.y,boxB.max.y);
         double maxZ = std::max(boxA.max.z,boxB.max.z);
-        int width  = (int)std::ceil((maxX - minX) * res) + 1;
-        int height = (int)std::ceil((maxY - minY) * res) + 1;
-        int depth  = (int)std::ceil((maxZ - minZ) * res) + 1;
+        int width  = (int)std::ceil((maxX - minX) * res) + 3;
+        int height = (int)std::ceil((maxY - minY) * res) + 3;
+        int depth  = (int)std::ceil((maxZ - minZ) * res) + 3;
         uint8_t *voxelsA = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
         uint8_t *voxelsB = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
         for (int i = 0; i < int(width)*int(height)*int(depth); i++) {
             voxelsA[i] = 0;
             voxelsB[i] = 0;
         }
-        
+        Vector3 middleA = {(boxA.min.x+boxA.max.x)/2+offsetX,(boxA.min.y+boxA.max.y)/2+offsetY,(boxA.min.z+boxA.max.z)/2+offsetZ};
+        Vector3 middleB = {(boxB.min.x+boxB.max.x)/2+offsetX,(boxB.min.y+boxB.max.y)/2+offsetY,(boxB.min.z+boxB.max.z)/2+offsetZ};
+        auto FloodFill = [&](uint8_t* voxels, uint8_t value) {
+            std::queue<Vector3> q;
+
+            auto Push = [&](int x, int y, int z) {
+                if (x < 0 || x >= width ||
+                    y < 0 || y >= height ||
+                    z < 0 || z >= depth) return;
+
+                int idx = INDEX(x,y,z,width,height,depth);
+
+                if (voxels[idx] != 0) return;
+
+                voxels[idx] = 3;
+                q.push({(float)x, (float)y, (float)z});
+            };
+
+            Push(0, 0, 0);
+
+            while (!q.empty()) {
+                Vector3 p = q.front();
+                q.pop();
+
+                Push(p.x + 1, p.y, p.z);
+                Push(p.x - 1, p.y, p.z);
+                Push(p.x, p.y + 1, p.z);
+                Push(p.x, p.y - 1, p.z);
+                Push(p.x, p.y, p.z + 1);
+                Push(p.x, p.y, p.z - 1);
+            }
+
+            for (int i = 0; i < width * height * depth; i++) {
+                if (voxels[i] == 0) voxels[i] = value;
+                else if (voxels[i] == 3) voxels[i] = 0;
+            }
+        };
+
+        FloodFill(voxelsA, 1);
+        FloodFill(voxelsB, 2);
+        //need to do floodfil + octree creation
+        //idealy first octree and in that the floodfil
         for (int i = 0; i < a.vertexCount/3; i++) {
             Vector3 pointA = {a.vertices[(i*3)*3] + offsetX, a.vertices[(i*3)*3+1] + offsetY, a.vertices[(i*3)*3+2] + offsetZ};
             Vector3 pointB = {a.vertices[(i*3+1)*3] + offsetX,a.vertices[(i*3+1)*3+1] + offsetY, a.vertices[(i*3+1)*3+2] + offsetZ};
@@ -103,7 +145,6 @@ struct CSGNode {
                 }
             }
         }
-
         for (int i = 0; i < b.vertexCount/3; i++) {
             Vector3 pointA = {b.vertices[(i*3)*3] + offsetX, b.vertices[(i*3)*3+1] + offsetY, b.vertices[(i*3)*3+2] + offsetZ};
             Vector3 pointB = {b.vertices[(i*3+1)*3] + offsetX, b.vertices[(i*3+1)*3+1] + offsetY, b.vertices[(i*3+1)*3+2] + offsetZ};
@@ -129,7 +170,10 @@ struct CSGNode {
                 }
             }
         }
-
+                
+        FloodFill(voxelsA, 1);
+        FloodFill(voxelsB, 2);
+        printf("Flood filled\n");
         std::vector<float> vertices;
         std::vector<unsigned char> colors;
 
@@ -141,12 +185,14 @@ struct CSGNode {
                     int idx = INDEX(x,y,z,width,height,depth);
 
                     int value = voxelsA[idx] | voxelsB[idx];
-
+                    if (voxelsA[idx]==1 && voxelsB[idx]==2) continue;
+                    
                     if (value == 0) continue;
+                    Color color = GREEN;
+                    if (voxelsA[idx]==1) color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
+                    if (voxelsB[idx]==2) color = {b.colors[0],b.colors[1],b.colors[2],b.colors[3]};
 
-                    Color color = value == 3 ? GREEN :
-                                value == 2 ? RED : BLUE;
-
+                    
                     const int corners[8][3] = {
                         {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
                         {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
@@ -160,10 +206,32 @@ struct CSGNode {
                         {0,1,5, 0,5,4},
                         {3,7,6, 3,6,2}
                     };
-
+                    const int directions[6][3] = {
+                        {0,0,-1},
+                        {0,0,1},
+                        {-1,0,0}, 
+                        {1,0,0},
+                        {0,-1,0}, 
+                        {0,1,0}
+                    };
                     for (int f = 0; f < 6; f++) {
+                        int nx = x + directions[f][0];
+                        int ny = y + directions[f][1];
+                        int nz = z + directions[f][2];
+
+                        if (nx >= 0 && nx < width &&
+                            ny >= 0 && ny < height &&
+                            nz >= 0 && nz < depth) {
+
+                            int ni = INDEX(nx,ny,nz,width,height,depth);
+                            int nv = voxelsA[ni] | voxelsB[ni];
+
+                            if (nv == 1 || nv == 2) continue;
+                        }
+
                         for (int i = 0; i < 6; i++) {
                             int v = faces[f][i];
+
                             vertices.push_back((x + corners[v][0]) / res - offsetX);
                             vertices.push_back((y + corners[v][1]) / res - offsetY);
                             vertices.push_back((z + corners[v][2]) / res - offsetZ);
@@ -330,6 +398,7 @@ class App {
         camera.fovy = 90;
         camera.projection = CAMERA_PERSPECTIVE;
         DisableCursor();
+        rlEnableWireMode();
         rlDisableBackfaceCulling();
     }
     void Run() {
@@ -355,6 +424,7 @@ class App {
             DrawGrid(10,1);
             root->RenderMesh();
             EndMode3D();
+            DrawFPS(0,0);
             EndDrawing();
         }
     }
