@@ -19,6 +19,27 @@ enum PRIMITIVE_TYPE {
     ELLIPSOID = 7,
     POLYGON = 8
 };
+
+const int corners[8][3] = {
+    {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
+    {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
+};
+const int faces[6][6] = {
+    {0,3,2, 0,2,1},
+    {4,5,6, 4,6,7},
+    {0,4,7, 0,7,3},
+    {1,2,6, 1,6,5},
+    {0,1,5, 0,5,4},
+    {3,7,6, 3,6,2}
+};
+const int directions[6][3] = {
+    {0,0,-1},
+    {0,0,1},
+    {-1,0,0}, 
+    {1,0,0},
+    {0,-1,0}, 
+    {0,1,0}
+};
 struct Primitive {
     PRIMITIVE_TYPE shape;
     Vector3 position;
@@ -191,29 +212,7 @@ struct CSGNode {
                     Color color = GREEN;
                     if (voxelsA[idx]==1) color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
                     if (voxelsB[idx]==2) color = {b.colors[0],b.colors[1],b.colors[2],b.colors[3]};
-
                     
-                    const int corners[8][3] = {
-                        {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
-                        {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
-                    };
-
-                    const int faces[6][6] = {
-                        {0,3,2, 0,2,1},
-                        {4,5,6, 4,6,7},
-                        {0,4,7, 0,7,3},
-                        {1,2,6, 1,6,5},
-                        {0,1,5, 0,5,4},
-                        {3,7,6, 3,6,2}
-                    };
-                    const int directions[6][3] = {
-                        {0,0,-1},
-                        {0,0,1},
-                        {-1,0,0}, 
-                        {1,0,0},
-                        {0,-1,0}, 
-                        {0,1,0}
-                    };
                     for (int f = 0; f < 6; f++) {
                         int nx = x + directions[f][0];
                         int ny = y + directions[f][1];
@@ -268,22 +267,152 @@ struct CSGNode {
         Mesh out{};
         return out;
     }
-    static Mesh MergeMeshes(const Mesh& a, const Mesh& b) {
+    static Mesh MergeMeshes(const Mesh& a, const Mesh& b, float res = 50.0f) {
+        BoundingBox boxA = GetBoundingBoxOfMesh(a);
+        BoundingBox boxB = GetBoundingBoxOfMesh(b);
+        printf("Min A x: %f Min A y: %f Min A z: %f \n",boxA.min.x,boxA.min.y,boxA.min.z);
+        printf("Max A x: %f Max A y: %f Max A z: %f \n",boxA.max.x,boxA.max.y,boxA.max.z);
+        printf("Min B x: %f Min B y: %f Min B z: %f \n",boxB.min.x,boxB.min.y,boxB.min.z);
+        printf("Max B x: %f Max B y: %f Max B z: %f \n",boxB.max.x,boxB.max.y,boxB.max.z);
+
+        double minX = std::min(boxA.min.x,boxB.min.x);
+        double minY = std::min(boxA.min.y,boxB.min.y);
+        double minZ = std::min(boxA.min.z,boxB.min.z);
+        double offsetX = -minX;
+        double offsetY = -minY;
+        double offsetZ = -minZ;
+        double maxX = std::max(boxA.max.x,boxB.max.x);
+        double maxY = std::max(boxA.max.y,boxB.max.y);
+        double maxZ = std::max(boxA.max.z,boxB.max.z);
+        int width  = (int)std::ceil((maxX - minX) * res) + 3;
+        int height = (int)std::ceil((maxY - minY) * res) + 3;
+        int depth  = (int)std::ceil((maxZ - minZ) * res) + 3;
+        uint8_t *voxelsA = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
+        uint8_t *voxelsB = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
+        for (int i = 0; i < int(width)*int(height)*int(depth); i++) {
+            voxelsA[i] = 0;
+            voxelsB[i] = 0;
+        }
+        Vector3 middleA = {(boxA.min.x+boxA.max.x)/2+offsetX,(boxA.min.y+boxA.max.y)/2+offsetY,(boxA.min.z+boxA.max.z)/2+offsetZ};
+        Vector3 middleB = {(boxB.min.x+boxB.max.x)/2+offsetX,(boxB.min.y+boxB.max.y)/2+offsetY,(boxB.min.z+boxB.max.z)/2+offsetZ};
+        
+        //need to do floodfil + octree creation
+        //idealy first octree and in that the floodfil
+        for (int i = 0; i < a.vertexCount/3; i++) {
+            Vector3 pointA = {a.vertices[(i*3)*3] + offsetX, a.vertices[(i*3)*3+1] + offsetY, a.vertices[(i*3)*3+2] + offsetZ};
+            Vector3 pointB = {a.vertices[(i*3+1)*3] + offsetX,a.vertices[(i*3+1)*3+1] + offsetY, a.vertices[(i*3+1)*3+2] + offsetZ};
+            Vector3 pointC = {a.vertices[(i*3+2)*3] + offsetX,a.vertices[(i*3+2)*3+1] + offsetY, a.vertices[(i*3+2)*3+2] + offsetZ};
+            float ab = Vector3Distance(pointA, pointB);
+            float ac = Vector3Distance(pointA, pointC);
+            float bc = Vector3Distance(pointB, pointC);
+            int steps = std::max(1, (int)ceilf(std::max(ab, std::max(ac, bc)) * 2.0f * res));
+
+            for (int u = 0; u <= steps; u++) {
+                for (int v = 0; v <= steps - u; v++) {
+                    float s = (float)u / steps;
+                    float t = (float)v / steps;
+                    float w = 1.0f - s - t;
+                    int x = (pointA.x * w + pointB.x * s + pointC.x * t) * res;
+                    int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
+                    int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
+                    if (x >= 0 && x < width &&
+                        y >= 0 && y < height &&
+                        z >= 0 && z < depth)
+                        voxelsA[INDEX(x,y,z,width,height,depth)] = 1;
+                }
+            }
+        }
+        for (int i = 0; i < b.vertexCount/3; i++) {
+            Vector3 pointA = {b.vertices[(i*3)*3] + offsetX, b.vertices[(i*3)*3+1] + offsetY, b.vertices[(i*3)*3+2] + offsetZ};
+            Vector3 pointB = {b.vertices[(i*3+1)*3] + offsetX, b.vertices[(i*3+1)*3+1] + offsetY, b.vertices[(i*3+1)*3+2] + offsetZ};
+            Vector3 pointC = {b.vertices[(i*3+2)*3] + offsetX, b.vertices[(i*3+2)*3+1] + offsetY, b.vertices[(i*3+2)*3+2] + offsetZ};
+            float ab = Vector3Distance(pointA, pointB);
+            float ac = Vector3Distance(pointA, pointC);
+            float bc = Vector3Distance(pointB, pointC);
+            int steps = std::max(1, (int)ceilf(std::max(ab, std::max(ac, bc)) * 2.0f * res));
+
+            for (int u = 0; u <= steps; u++) {
+                for (int v = 0; v <= steps - u; v++) {
+                    float s = (float)u / steps;
+                    float t = (float)v / steps;
+                    float w = 1.0f - s - t;
+                    int x = (pointA.x * w + pointB.x * s + pointC.x * t) * res;
+                    int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
+                    int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
+
+                    if (x >= 0 && x < width &&
+                        y >= 0 && y < height &&
+                        z >= 0 && z < depth)
+                        voxelsB[INDEX(x,y,z,width,height,depth)] = 2;
+                }
+            }
+        }
+                
+        printf("Flood filled\n");
+        std::vector<float> vertices;
+        std::vector<unsigned char> colors;
+
+        Mesh cube = GenMeshCube(1.0f, 1.0f, 1.0f);
+
+        for (int z = 0; z < depth; z++) {
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int idx = INDEX(x,y,z,width,height,depth);
+
+                    int value = voxelsA[idx] | voxelsB[idx];                    
+                    if (value == 0) continue;
+                    Color color = GREEN;
+                    if (voxelsA[idx]==1) color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
+                    if (voxelsB[idx]==2) color = {b.colors[0],b.colors[1],b.colors[2],b.colors[3]};
+
+                    for (int f = 0; f < 6; f++) {
+                        int nx = x + directions[f][0];
+                        int ny = y + directions[f][1];
+                        int nz = z + directions[f][2];
+
+                        if (nx >= 0 && nx < width &&
+                            ny >= 0 && ny < height &&
+                            nz >= 0 && nz < depth) {
+
+                            int ni = INDEX(nx,ny,nz,width,height,depth);
+                            int nv = voxelsA[ni] | voxelsB[ni];
+
+                            if (nv == 1 || nv == 2) continue;
+                        }
+
+                        for (int i = 0; i < 6; i++) {
+                            int v = faces[f][i];
+
+                            vertices.push_back((x + corners[v][0]) / res - offsetX);
+                            vertices.push_back((y + corners[v][1]) / res - offsetY);
+                            vertices.push_back((z + corners[v][2]) / res - offsetZ);
+
+                            colors.push_back(color.r);
+                            colors.push_back(color.g);
+                            colors.push_back(color.b);
+                            colors.push_back(color.a);
+                        }
+                    }
+                }
+            }
+        }
+
+        UnloadMesh(cube);
+        MemFree(voxelsA);
+        MemFree(voxelsB);
+
         Mesh out{};
-        out.vertexCount   = a.vertexCount + b.vertexCount;
-        out.triangleCount = a.triangleCount + b.triangleCount;
-        out.vertices = (float*)MemAlloc(out.vertexCount * 3 * sizeof(float));
-        memcpy(out.vertices, a.vertices, a.vertexCount * 3 * sizeof(float));
-        memcpy(out.vertices + a.vertexCount * 3, b.vertices, b.vertexCount * 3 * sizeof(float));
-        out.normals = (float*)MemAlloc(out.vertexCount * 3 * sizeof(float));
-        memcpy(out.normals, a.normals, a.vertexCount * 3 * sizeof(float));
-        memcpy(out.normals + a.vertexCount * 3, b.normals, b.vertexCount * 3 * sizeof(float));
-        out.texcoords = (float*)MemAlloc(out.vertexCount * 2 * sizeof(float));
-        memcpy(out.texcoords, a.texcoords, a.vertexCount * 2 * sizeof(float));
-        memcpy(out.texcoords + a.vertexCount * 2, b.texcoords, b.vertexCount * 2 * sizeof(float));
-        out.colors = (uint8_t*)MemAlloc(out.vertexCount * 4 * sizeof(uint8_t));
-        memcpy(out.colors, a.colors, a.vertexCount * 4 * sizeof(uint8_t));
-        memcpy(out.colors + a.vertexCount * 4, b.colors, b.vertexCount * 4 * sizeof(uint8_t));
+
+        out.vertexCount = vertices.size() / 3;
+        out.triangleCount = out.vertexCount / 3;
+
+        if (out.vertexCount == 0) return out;
+
+        out.vertices = (float*)MemAlloc(vertices.size() * sizeof(float));
+        out.colors = (unsigned char*)MemAlloc(colors.size());
+
+        memcpy(out.vertices, vertices.data(), vertices.size() * sizeof(float));
+        memcpy(out.colors, colors.data(), colors.size());
         return out;
     }
     void GenMesh() {
@@ -366,9 +495,9 @@ struct CSGNode {
         model = LoadModelFromMesh(mesh);
         uploadedMesh = true;
     }
-    void RenderMesh() {
+    void RenderMesh(Vector3 position) {
         if (uploadedMesh)
-            DrawModel(model, {0, 0, 0}, 1.0f, WHITE);
+            DrawModel(model, position, 1.0f, WHITE);
     }
 };
 CSGNode* MakeLeaf(Primitive p) {
@@ -413,16 +542,21 @@ class App {
         ball.size = {1.2f,1.2f,1.2f};
         ball.color = RED;
         CSGNode* root = MakeOp(DIFFERENCE, MakeLeaf(cube), MakeLeaf(ball));
+        CSGNode* root2 = MakeOp(UNION, MakeLeaf(cube), MakeLeaf(ball));
         root->parentNode = true;
         root->GenMesh();
         root->Upload();
+        root2->parentNode = true;
+        root2->GenMesh();
+        root2->Upload();
         while (!WindowShouldClose()) {
             BeginDrawing();
             ClearBackground(SKYBLUE);
             UpdateCamera(&camera,CAMERA_FREE);
             BeginMode3D(camera);
             DrawGrid(10,1);
-            root->RenderMesh();
+            root->RenderMesh({0,0,0});
+            root2->RenderMesh({0,10,0});
             EndMode3D();
             DrawFPS(0,0);
             EndDrawing();
@@ -433,6 +567,64 @@ class App {
     }
 };
 int main () {
-    App app;
-    app.Run();
+    
+    InitWindow(1280,720,"Quadtree\n");
+
+    struct Node {
+        uint8_t values[4] = {0,0,0,0};
+        int x = 0;
+        int y = 0;
+        int level; //1-8, the higher the smaller the quad
+        Node *children[4];
+        void DrawNode() {
+            int size = 256 / level;
+            int half = size / 2;
+
+            for (int i = 0; i < 4; i++) {
+                int px = x * size + (i & 1) * half;
+                int py = y * size + (i >> 1) * half;
+
+                if (CheckCollisionRecs({px, py, half,half}, {GetMouseX(),GetMouseY(),1,1}) && IsMouseButtonDown(0)) {
+                    if (level<=8 && values[i]!=1) {
+                        values[i] = 1;
+                        children[i] = new Node;
+                        children[i]->x = x * 2 + (i & 1);
+                        children[i]->y = y * 2 + (i >> 1);
+                        children[i]->level = level * 2;
+                    }
+                }
+                if (values[i]!=0) {
+                    DrawRectangle(px, py, half, half, DARKBLUE);
+                    children[i]->DrawNode();
+                }
+                DrawRectangleLines(px, py, half, half, BLACK);
+            }
+        }
+
+    };
+    Node nodes[1280/256][720/256+1];
+    for (int i = 0; i < 1280/256; i++) {
+        for (int k = 0; k < 720/256+1; k++) {
+            nodes[i][k].level = 1;
+            nodes[i][k].x = i;
+            nodes[i][k].y = k;
+            
+        }
+    }
+
+    while (!WindowShouldClose()) {
+        BeginDrawing();
+        ClearBackground(SKYBLUE);
+        
+        for (int i = 0; i < 1280/256; i++) {
+            for (int k = 0; k < 720/256+1; k++) {
+                nodes[i][k].DrawNode();
+            }
+        }
+
+        EndDrawing();
+    }
+
+    //App app;
+    //app.Run();
 }
