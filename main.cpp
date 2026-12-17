@@ -566,16 +566,22 @@ class App {
         CloseWindow();
     }
 };
+const Color colors[10] = {GRAY,BROWN,GREEN,RED,BLUE,YELLOW,DARKGREEN,BROWN};
 int main () {
-    
     InitWindow(1280,720,"Quadtree\n");
 
     struct Node {
-        uint8_t values[4] = {0,0,0,0};
+        uint8_t values[4] = {};
         int x = 0;
         int y = 0;
-        int level; //1-8, the higher the smaller the quad
-        Node *children[4];
+        int level = 1;
+        Node* children[4] = {};
+
+        ~Node() {
+            for (int i = 0; i < 4; i++)
+                delete children[i];
+        }
+
         void DrawNode() {
             int size = 256 / level;
             int half = size / 2;
@@ -584,23 +590,56 @@ int main () {
                 int px = x * size + (i & 1) * half;
                 int py = y * size + (i >> 1) * half;
 
-                if (CheckCollisionRecs({px, py, half,half}, {GetMouseX(),GetMouseY(),1,1}) && IsMouseButtonDown(0)) {
-                    if (level<=8 && values[i]!=1) {
-                        values[i] = 1;
-                        children[i] = new Node;
-                        children[i]->x = x * 2 + (i & 1);
-                        children[i]->y = y * 2 + (i >> 1);
-                        children[i]->level = level * 2;
-                    }
-                }
-                if (values[i]!=0) {
-                    DrawRectangle(px, py, half, half, DARKBLUE);
+                if (values[i] == 1)
                     children[i]->DrawNode();
+                else if (values[i] >= 2) {
+                    DrawRectangle(px, py, half, half, colors[values[i] - 2]);    
+                    DrawRectangleLines(px, py, half, half, BLACK);
                 }
-                DrawRectangleLines(px, py, half, half, BLACK);
             }
         }
 
+        void AddNode(int mx, int my, uint8_t value) {
+            int size = 256 / level;
+            int half = size / 2;
+
+            int i = (mx >= x * size + half)
+                | ((my >= y * size + half) << 1);
+
+            if (values[i] == value) return;
+
+            if (half == 4) {
+                values[i] = value;
+                return;
+            }
+
+            if (values[i] != 1) {
+                children[i] = new Node;
+                children[i]->x = x * 2 + (i & 1);
+                children[i]->y = y * 2 + (i >> 1);
+                children[i]->level = level * 2;
+
+                for (int j = 0; j < 4; j++)
+                    children[i]->values[j] = values[i];
+
+                values[i] = 1;
+            }
+
+            Node* child = children[i];
+            child->AddNode(mx, my, value);
+
+            uint8_t v = child->values[0];
+
+            if (v != 1 &&
+                child->values[1] == v &&
+                child->values[2] == v &&
+                child->values[3] == v) {
+
+                values[i] = v;
+                delete child;
+                children[i] = nullptr;
+            }
+        }
     };
     Node nodes[1280/256][720/256+1];
     for (int i = 0; i < 1280/256; i++) {
@@ -611,11 +650,22 @@ int main () {
             
         }
     }
-
+    int choosen = 2;
+    
     while (!WindowShouldClose()) {
         BeginDrawing();
         ClearBackground(SKYBLUE);
-        
+        if (IsKeyDown(KEY_ONE))   choosen = 2;
+        if (IsKeyDown(KEY_TWO))   choosen = 3;
+        if (IsKeyDown(KEY_THREE)) choosen = 4;
+        if (IsKeyDown(KEY_ZERO))  choosen = 0;
+        int mx = GetMouseX();
+        int my = GetMouseY();
+        if (IsMouseButtonDown(0) && mx >= 0 && mx < 1280 && my >= 0 && my < 720) {
+            nodes[mx / 256][my / 256].AddNode(mx, my,choosen);
+            printf("%d \n",choosen);
+        }
+
         for (int i = 0; i < 1280/256; i++) {
             for (int k = 0; k < 720/256+1; k++) {
                 nodes[i][k].DrawNode();
