@@ -103,9 +103,15 @@ struct CSGNode {
     int heightA;
     int depthA;
     bool alreadyMeshed = false;
+    bool alreadyGeneratedPrimitiveMesh = false;
 
+    ~CSGNode() {
+        Clear();
+
+        MemFree(childVoxelsA);
+        MemFree(childVoxelsB);
+    }
     void PrecomputeMeshData(const Mesh& a, const Mesh& b, float res = 16.0f) {
-        printf("Recompute AAAAAAAA\n");
         auto FloodFill = [&](uint8_t* voxels, uint8_t value, int width, int height, int depth) {
             std::queue<Vector3> q;
 
@@ -128,9 +134,6 @@ struct CSGNode {
                 else if (voxels[i] == 3) voxels[i] = 0;
             }
         };
-
-        FloodFill(childVoxelsA, 1, widthA, heightA, depthA);
-        FloodFill(childVoxelsB, 2, widthB, heightB, depthB);
         widthA  = (int)std::ceil((boxA.max.x - boxA.min.x) * res) + 3;
         heightA = (int)std::ceil((boxA.max.y - boxA.min.y) * res) + 3;
         depthA  = (int)std::ceil((boxA.max.z - boxA.min.z) * res) + 3;
@@ -208,6 +211,7 @@ struct CSGNode {
             
     }
     Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b, float res = 16.0f) {
+        
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
         
@@ -224,15 +228,13 @@ struct CSGNode {
         int width  = (int)std::ceil((maxX - minX) * res) + 3;
         int height = (int)std::ceil((maxY - minY) * res) + 3;
         int depth  = (int)std::ceil((maxZ - minZ) * res) + 3;
-        uint8_t *voxelsA = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
-        uint8_t *voxelsB = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
+        
+        uint8_t *voxels = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
         for (int i = 0; i < int(width)*int(height)*int(depth); i++) {
-            voxelsA[i] = 0;
-            voxelsB[i] = 0;
+            voxels[i] = 0;
         }
         
         if (recompute) {
-            printf("Recompute\n");
             PrecomputeMeshData(a,b,res);
         }
         recompute = false;
@@ -245,52 +247,47 @@ struct CSGNode {
         int dzB = (int)round((boxB.min.z - minZ) * res);
         for (int z = 0; z < depthA && z + dzA < depth; z++) {
             for (int y = 0; y < heightA && y + dyA < height; y++) {
-                memcpy(voxelsA + INDEX(dxA,y+dyA,z+dzA,width,height,depth),childVoxelsA + INDEX(0,y,z,widthA,heightA,depthA),std::min(widthA,width-dxA));
+                memcpy(voxels + INDEX(dxA,y+dyA,z+dzA,width,height,depth),childVoxelsA + INDEX(0,y,z,widthA,heightA,depthA),std::min(widthA,width-dxA));
             }
         }
 
         for (int z = 0; z < depthB && z + dzB < depth; z++) {
             for (int y = 0; y < heightB && y + dyB < height; y++) {
-                memcpy(voxelsB + INDEX(dxB,y+dyB,z+dzB,width,height,depth),childVoxelsB + INDEX(0,y,z,widthB,heightB,depthB),std::min(widthB,width-dxB));
+                uint8_t *dst = voxels + INDEX(dxB,y+dyB,z+dzB,width,height,depth);
+                uint8_t *src = childVoxelsB + INDEX(0,y,z,widthB,heightB,depthB);
+
+                for (int x = 0; x < std::min(widthB,width-dxB); x++) dst[x] |= src[x];
             }
-        }    
-        printf("Flood filled\n");
+        }  
         int voxelCount = 0;
         for (int z = 0; z < width*depth*height; z++) {
-            if (voxelsA[z]==1 && voxelsB[z]==2) voxelCount++;
+            if (voxels[z]==3) voxelCount++;
         }
 
         std::vector<float> vertices;
         std::vector<unsigned char> colors;
         Mesh cube = GenMeshCube(1.0f, 1.0f, 1.0f);
-        vertices.reserve(voxelCount);
-        colors.reserve(voxelCount);
+        vertices.reserve(voxelCount*36);
+        colors.reserve(voxelCount*4);
         
         for (int z = 0; z < depth; z++) {
             for (int y = 0; y < height; y++) {
                 for (int x = 0; x < width; x++) {
                     int idx = INDEX(x,y,z,width,height,depth);
 
-                    int value = voxelsA[idx] | voxelsB[idx];
-                    if (!(voxelsA[idx]==1 && voxelsB[idx]==2)) continue;
+                    int value = voxels[idx];
+                    if (voxels[idx]!=3) continue;
                     
                     if (value == 0) continue;
                     Color color = GREEN;
-                    if (voxelsA[idx]==1) color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
-                    if (voxelsB[idx]==2) color = {b.colors[0],b.colors[1],b.colors[2],b.colors[3]};
                     
                     for (int f = 0; f < 6; f++) {
                         int nx = x + directions[f][0];
                         int ny = y + directions[f][1];
                         int nz = z + directions[f][2];
 
-                        if (nx >= 0 && nx < width &&
-                            ny >= 0 && ny < height &&
-                            nz >= 0 && nz < depth) {
-
-                            int ni = INDEX(nx,ny,nz,width,height,depth);
-                            int nv = voxelsA[ni] | voxelsB[ni];
-                            if (nv == 3) continue;
+                        if (nx >= 0 && nx < width && ny >= 0 && ny < height && nz >= 0 && nz < depth) {
+                            if (voxels[INDEX(nx,ny,nz,width,height,depth)] == 3) continue;
                         }
 
                         for (int i = 0; i < 6; i++) {
@@ -312,8 +309,7 @@ struct CSGNode {
         colors.shrink_to_fit();
         vertices.shrink_to_fit();
         UnloadMesh(cube);
-        MemFree(voxelsA);
-        MemFree(voxelsB);
+        MemFree(voxels);
 
         Mesh out{};
 
@@ -349,11 +345,9 @@ struct CSGNode {
         int width  = (int)std::ceil((maxX - minX) * res) + 3;
         int height = (int)std::ceil((maxY - minY) * res) + 3;
         int depth  = (int)std::ceil((maxZ - minZ) * res) + 3;
-        uint8_t *voxelsA = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
-        uint8_t *voxelsB = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
+        uint8_t *voxels = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
         for (int i = 0; i < int(width)*int(height)*int(depth); i++) {
-            voxelsA[i] = 0;
-            voxelsB[i] = 0;
+            voxels[i] = 0;
         }
         if (recompute) {
             PrecomputeMeshData(a,b,res);
@@ -367,38 +361,39 @@ struct CSGNode {
         int dzB = (int)round((boxB.min.z - minZ) * res);
         for (int z = 0; z < depthA && z + dzA < depth; z++) {
             for (int y = 0; y < heightA && y + dyA < height; y++) {
-                memcpy(voxelsA + INDEX(dxA,y+dyA,z+dzA,width,height,depth),childVoxelsA + INDEX(0,y,z,widthA,heightA,depthA),std::min(widthA,width-dxA));
+                memcpy(voxels + INDEX(dxA,y+dyA,z+dzA,width,height,depth),childVoxelsA + INDEX(0,y,z,widthA,heightA,depthA),std::min(widthA,width-dxA));
             }
         }
 
         for (int z = 0; z < depthB && z + dzB < depth; z++) {
             for (int y = 0; y < heightB && y + dyB < height; y++) {
-                memcpy(voxelsB + INDEX(dxB,y+dyB,z+dzB,width,height,depth),childVoxelsB + INDEX(0,y,z,widthB,heightB,depthB),std::min(widthB,width-dxB));
+                uint8_t *dst = voxels + INDEX(dxB,y+dyB,z+dzB,width,height,depth);
+                uint8_t *src = childVoxelsB + INDEX(0,y,z,widthB,heightB,depthB);
+
+                for (int x = 0; x < std::min(widthB,width-dxB); x++) dst[x] |= src[x];
             }
-        }
+        }  
         std::vector<float> vertices;
         std::vector<unsigned char> colors;
 
         Mesh cube = GenMeshCube(1.0f, 1.0f, 1.0f);
-        
+        int voxelCount = 0;
+        for (int i = 0; i < width*depth*height; i++) {
+            voxelCount+=voxels[i]!=0;
 
-        for (int z = 0; z < depth; z++) {
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    
-                }
-            }
         }
+        vertices.reserve(voxelCount*36);
+        colors.reserve(voxelCount*4);
         for (int z = 0; z < depth; z++) {
             for (int y = 0; y < height; y++) {
                 for (int x = 0; x < width; x++) {
                     int idx = INDEX(x,y,z,width,height,depth);
 
-                    int value = voxelsA[idx] | voxelsB[idx];                    
+                    int value = voxels[idx];                    
                     if (value == 0) continue;
                     Color color = GREEN;
-                    if (voxelsA[idx]==1) color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
-                    if (voxelsB[idx]==2) color = {b.colors[0],b.colors[1],b.colors[2],b.colors[3]};
+                    if (voxels[idx]==1) color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
+                    else color = {b.colors[0],b.colors[1],b.colors[2],b.colors[3]};
 
                     for (int f = 0; f < 6; f++) {
                         int nx = x + directions[f][0];
@@ -410,8 +405,7 @@ struct CSGNode {
                             nz >= 0 && nz < depth) {
 
                             int ni = INDEX(nx,ny,nz,width,height,depth);
-                            int nv = voxelsA[ni] | voxelsB[ni];
-                            if (nv != 0) continue;
+                            if (voxels[ni] != 0) continue;
                         }
 
                         for (int i = 0; i < 6; i++) {
@@ -430,10 +424,10 @@ struct CSGNode {
                 }
             }
         }
-
+        colors.shrink_to_fit();
+        vertices.shrink_to_fit();
         UnloadMesh(cube);
-        MemFree(voxelsA);
-        MemFree(voxelsB);
+        MemFree(voxels);
 
         Mesh out{};
 
@@ -451,37 +445,35 @@ struct CSGNode {
     }
     void GenMesh() {
         if (isLeaf) {
-            switch (primitive.shape) {
-                case SPHERE:
-                    mesh = GenMeshSphere(primitive.size.x, 32, 32);
-                    break;
-                case BOX:
-                    mesh = GenMeshCube(primitive.size.x,
-                                    primitive.size.y,
-                                    primitive.size.z);
-                    break;
-                case CYLINDER:
-                    mesh = GenMeshCylinder(primitive.size.x,
-                                        primitive.size.y, 16);
-                    break;
-                case TORUS:
-                    mesh = GenMeshTorus(primitive.size.x,
-                                        primitive.size.y, 16, 32);
-                    break;
-                default:
-                    return;
-            }
-            if (!mesh.colors) mesh.colors = (unsigned char*)MemAlloc(mesh.vertexCount * 4);
-            for (int i = 0; i < mesh.vertexCount; i++) {
-                mesh.vertices[i*3]   += primitive.position.x;
-                mesh.vertices[i*3+1] += primitive.position.y;
-                mesh.vertices[i*3+2] += primitive.position.z;
-                mesh.colors[i*4]   = primitive.color.r;
-                mesh.colors[i*4+1] = primitive.color.g;
-                mesh.colors[i*4+2] = primitive.color.b;
-                mesh.colors[i*4+3] = primitive.color.a;
-            }
-            if (mesh.vaoId != 0) {
+            if (!alreadyGeneratedPrimitiveMesh) {
+                alreadyGeneratedPrimitiveMesh = true;
+                switch (primitive.shape) {
+                    case SPHERE:
+                        mesh = GenMeshSphere(primitive.size.x, 32, 32);
+                        break;
+                    case BOX:
+                        mesh = GenMeshCube(primitive.size.x, primitive.size.y, primitive.size.z);
+                        break;
+                    case CYLINDER:
+                        mesh = GenMeshCylinder(primitive.size.x, primitive.size.y, 16);
+                        break;
+                    case TORUS:
+                        mesh = GenMeshTorus(primitive.size.x, primitive.size.y, 16, 32);
+                        break;
+                    default:
+                        return;
+                }
+                if (!mesh.colors) mesh.colors = (unsigned char*)MemAlloc(mesh.vertexCount * 4);
+                for (int i = 0; i < mesh.vertexCount; i++) {
+                    mesh.vertices[i*3]   += primitive.position.x;
+                    mesh.vertices[i*3+1] += primitive.position.y;
+                    mesh.vertices[i*3+2] += primitive.position.z;
+                    mesh.colors[i*4]   = primitive.color.r;
+                    mesh.colors[i*4+1] = primitive.color.g;
+                    mesh.colors[i*4+2] = primitive.color.b;
+                    mesh.colors[i*4+3] = primitive.color.a;
+                }
+                if (mesh.vaoId != 0) {
                 rlUpdateVertexBuffer(mesh.vboId[0], mesh.vertices, mesh.vertexCount * 3 * sizeof(float), 0);
                 if (mesh.vboId[3] != 0) {
                     rlUpdateVertexBuffer(mesh.vboId[3], mesh.colors, mesh.vertexCount * 4, 0);
@@ -494,14 +486,16 @@ struct CSGNode {
                     rlDisableVertexBuffer();
                     rlDisableVertexArray();
                 }
+                }
+                return;
+                for (int i = 0; i < mesh.vertexCount; i++) {
+                    mesh.vertices[i*3]   += primitive.position.x;
+                    mesh.vertices[i*3+1] += primitive.position.y;
+                    mesh.vertices[i*3+2] += primitive.position.z;
+                }
+                return;
             }
-            return;
-            for (int i = 0; i < mesh.vertexCount; i++) {
-                mesh.vertices[i*3]   += primitive.position.x;
-                mesh.vertices[i*3+1] += primitive.position.y;
-                mesh.vertices[i*3+2] += primitive.position.z;
-            }
-            return;
+            
         }
         if (left)  left->GenMesh();
         if (right) right->GenMesh();
@@ -536,11 +530,19 @@ struct CSGNode {
     void Clear() {
         delete left;
         delete right;
-        if (uploadedMesh) {
+        left = right = nullptr;
+
+        if (uploadedMesh)
             UnloadModel(model);
-            uploadedMesh = false;
-        }
+        else if (mesh.vertices)
+            UnloadMesh(mesh);
+
+        mesh = {};
+        model = {};
+        uploadedMesh = false;
+        alreadyGeneratedPrimitiveMesh = false;
     }
+
 };
 CSGNode* MakeLeaf(Primitive p) {
     CSGNode* n = new CSGNode{};
@@ -558,6 +560,8 @@ CSGNode* MakeOp(Op op, CSGNode* a, CSGNode* b) {
     n->right = b;
     return n;
 }
+void CustomTraceLog(int msgType, const char *text, va_list args) {} //force raylib into STAYING QUIET
+
 class App {
     Camera camera;
     public:
@@ -569,56 +573,67 @@ class App {
         camera.fovy = 90;
         camera.projection = CAMERA_PERSPECTIVE;
         DisableCursor();
-        rlEnableWireMode();
-        rlDisableBackfaceCulling();
+        //rlEnableWireMode();
+        //rlDisableBackfaceCulling();
+            
+        SetTraceLogCallback(CustomTraceLog);
     }
     void Run() {
-        Primitive cube;
-        cube.shape = SPHERE;
-        cube.position = {0,0,0};
-        cube.size = {2,2,2};
-        cube.color = BLUE;
-        Primitive ball;
+        Primitive center = {};
+        center.shape = SPHERE;
+        center.position = {0,0,0};
+        center.size = {2,2,2};
+        center.color = BLUE;
+
+        Primitive ball = {};
         ball.shape = SPHERE;
-        ball.position = {0.8f,0.8f,0.8f};
         ball.size = {1.2f,1.2f,1.2f};
         ball.color = RED;
-        CSGNode* root = MakeOp(DIFFERENCE, MakeLeaf(cube), MakeLeaf(ball));
-        CSGNode* root2 = MakeOp(UNION, MakeLeaf(cube), MakeLeaf(ball));
-        root->parentNode = true;
-        root->GenMesh();
-        root->Upload();
-        root2->parentNode = true;
-        root2->GenMesh();
-        root2->Upload();
-        int frame = 0;
+
+        CSGNode* root[4];
+
+        for (int i = 0; i < 4; i++) {
+            root[i] = MakeOp(DIFFERENCE, nullptr, nullptr);
+            root[i]->parentNode = true;
+        }
+
         while (!WindowShouldClose()) {
             BeginDrawing();
             rlEnableWireMode();
             ClearBackground(SKYBLUE);
             UpdateCamera(&camera,CAMERA_FREE);
             BeginMode3D(camera);
-            DrawGrid(10,1);
-            root->Clear();
-            root2->Clear();
-            ball.position = {0.8f,sin(float(frame)/10.0f),0.8f};
-            root->left = MakeLeaf(cube);
-            root->right = MakeLeaf(ball);
 
-            root2->left = MakeLeaf(cube);
-            root2->right = MakeLeaf(ball);
-            root->GenMesh();
-            root->Upload();
-            root2->GenMesh();
-            root2->Upload();
-            root->RenderMesh({0,0,0});
-            root2->RenderMesh({0,10,0});
+            float t = (float)GetTime();
+
+            for (int i = 0; i < 4; i++) {
+                root[i]->Clear();
+
+                float angle = t + i * PI * 0.5f;
+                float radius = 1.8f + sinf(t * 2.0f) * 0.4f;
+
+                ball.position = {
+                    cosf(angle) * radius,
+                    sinf(t * 2.0f + i * PI) * 0.8f,
+                    sinf(angle) * radius
+                };
+
+                root[i]->left = MakeLeaf(center);
+                root[i]->right = MakeLeaf(ball);
+
+                root[i]->GenMesh();
+                root[i]->Upload();
+                root[i]->RenderMesh({0,0,0});
+            }
+
             EndMode3D();
             rlDisableWireMode();
             DrawFPS(0,0);
             EndDrawing();
-            frame++;
         }
+
+        for (int i = 0; i < 4; i++)
+            delete root[i];
     }
     ~App() {
         CloseWindow();
