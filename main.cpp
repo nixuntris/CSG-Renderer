@@ -7,6 +7,13 @@
 #include "rlgl.h"
 #include <queue>
 #include "raymath.h"
+#include <chrono>
+#include <cstdio>
+#define TIMER_START(name) auto name = std::chrono::steady_clock::now()
+
+#define TIMER_END(name) printf(#name ": %.3f ms\n", \
+    std::chrono::duration<double, std::milli>( \
+    std::chrono::steady_clock::now() - name).count())
 const Color colors[10] = {GRAY,BROWN,GREEN,RED,BLUE,YELLOW,DARKGREEN,BROWN};
 #define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
 
@@ -112,6 +119,9 @@ struct CSGNode {
         MemFree(childVoxelsB);
     }
     void PrecomputeMeshData(const Mesh& a, const Mesh& b, float res = 16.0f) {
+        
+        printf("Precompute\n");
+        TIMER_START(precompute);
         auto FloodFill = [&](uint8_t* voxels, uint8_t value, int width, int height, int depth) {
             std::queue<Vector3> q;
 
@@ -208,10 +218,10 @@ struct CSGNode {
 
         FloodFill(childVoxelsA, 1, widthA, heightA, depthA);
         FloodFill(childVoxelsB, 2, widthB, heightB, depthB);
-            
+        TIMER_END(precompute);
     }
-    Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b, float res = 16.0f) {
-        
+    Mesh IntersectMeshes(const Mesh& a, const Mesh& b, float res = 16.0f) {
+        TIMER_START(generate_voxelized_csg);
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
         
@@ -259,6 +269,8 @@ struct CSGNode {
                 for (int x = 0; x < std::min(widthB,width-dxB); x++) dst[x] |= src[x];
             }
         }  
+        TIMER_END(generate_voxelized_csg);
+        TIMER_START(mesh_differential);
         int voxelCount = 0;
         for (int z = 0; z < width*depth*height; z++) {
             if (voxels[z]==3) voxelCount++;
@@ -279,8 +291,12 @@ struct CSGNode {
                     if (voxels[idx]!=3) continue;
                     
                     if (value == 0) continue;
-                    Color color = GREEN;
-                    
+                    Color color = {
+                        (unsigned char)((a.colors[0] + b.colors[0]) / 2),
+                        (unsigned char)((a.colors[1] + b.colors[1]) / 2),
+                        (unsigned char)((a.colors[2] + b.colors[2]) / 2),
+                        255
+                    };
                     for (int f = 0; f < 6; f++) {
                         int nx = x + directions[f][0];
                         int ny = y + directions[f][1];
@@ -323,13 +339,127 @@ struct CSGNode {
 
         memcpy(out.vertices, vertices.data(), vertices.size() * sizeof(float));
         memcpy(out.colors, colors.data(), colors.size());
+        TIMER_END(mesh_differential);
         return out;
     }
-    Mesh IntersectMeshes(const Mesh& a, const Mesh& b) {
+    Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b, float res=16.0f) {
+        TIMER_START(generate_voxelized_csg);
+        boxA = GetBoundingBoxOfMesh(a); 
+        boxB = GetBoundingBoxOfMesh(b); 
+        
+        
+        double minX = std::min(boxA.min.x,boxB.min.x);
+        double minY = std::min(boxA.min.y,boxB.min.y);
+        double minZ = std::min(boxA.min.z,boxB.min.z);
+        double offsetX = -minX;
+        double offsetY = -minY;
+        double offsetZ = -minZ;
+        double maxX = std::max(boxA.max.x,boxB.max.x);
+        double maxY = std::max(boxA.max.y,boxB.max.y);
+        double maxZ = std::max(boxA.max.z,boxB.max.z);
+        int width  = (int)std::ceil((maxX - minX) * res) + 3;
+        int height = (int)std::ceil((maxY - minY) * res) + 3;
+        int depth  = (int)std::ceil((maxZ - minZ) * res) + 3;
+        
+        uint8_t *voxels = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
+        for (int i = 0; i < int(width)*int(height)*int(depth); i++) {
+            voxels[i] = 0;
+        }
+        
+        if (recompute) {
+            PrecomputeMeshData(a,b,res);
+        }
+        recompute = false;
+        int dxA = (int)round((boxA.min.x - minX) * res);
+        int dyA = (int)round((boxA.min.y - minY) * res);
+        int dzA = (int)round((boxA.min.z - minZ) * res);
+
+        int dxB = (int)round((boxB.min.x - minX) * res);
+        int dyB = (int)round((boxB.min.y - minY) * res);
+        int dzB = (int)round((boxB.min.z - minZ) * res);
+        for (int z = 0; z < depthA && z + dzA < depth; z++) {
+            for (int y = 0; y < heightA && y + dyA < height; y++) {
+                memcpy(voxels + INDEX(dxA,y+dyA,z+dzA,width,height,depth),childVoxelsA + INDEX(0,y,z,widthA,heightA,depthA),std::min(widthA,width-dxA));
+            }
+        }
+
+        for (int z = 0; z < depthB && z + dzB < depth; z++) {
+            for (int y = 0; y < heightB && y + dyB < height; y++) {
+                uint8_t *dst = voxels + INDEX(dxB,y+dyB,z+dzB,width,height,depth);
+                uint8_t *src = childVoxelsB + INDEX(0,y,z,widthB,heightB,depthB);
+
+                for (int x = 0; x < std::min(widthB,width-dxB); x++) dst[x] |= src[x];
+            }
+        }  
+        TIMER_END(generate_voxelized_csg);
+        TIMER_START(mesh_differential);
+        int voxelCount = 0;
+        for (int z = 0; z < width*depth*height; z++) {
+            if (voxels[z]==1) voxelCount++;
+        }
+        std::vector<float> vertices;
+        std::vector<unsigned char> colors;
+        Mesh cube = GenMeshCube(1.0f, 1.0f, 1.0f);
+        vertices.reserve(voxelCount*36);
+        colors.reserve(voxelCount*4);
+        
+        for (int z = 0; z < depth; z++) {
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int idx = INDEX(x,y,z,width,height,depth);
+
+                    int value = voxels[idx];
+                    if (voxels[idx]!=1) continue;
+                    
+                    if (value == 0) continue;
+                    Color color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
+                    for (int f = 0; f < 6; f++) {
+                        int nx = x + directions[f][0];
+                        int ny = y + directions[f][1];
+                        int nz = z + directions[f][2];
+
+                        if (nx >= 0 && nx < width && ny >= 0 && ny < height && nz >= 0 && nz < depth) {
+                            if (voxels[INDEX(nx,ny,nz,width,height,depth)] == 1) continue;
+                        }
+
+                        for (int i = 0; i < 6; i++) {
+                            int v = faces[f][i];
+
+                            vertices.push_back((x + corners[v][0]) / res - offsetX);
+                            vertices.push_back((y + corners[v][1]) / res - offsetY);
+                            vertices.push_back((z + corners[v][2]) / res - offsetZ);
+
+                            colors.push_back(color.r);
+                            colors.push_back(color.g);
+                            colors.push_back(color.b);
+                            colors.push_back(color.a);
+                        }
+                    }
+                }
+            }
+        }
+        colors.shrink_to_fit();
+        vertices.shrink_to_fit();
+        UnloadMesh(cube);
+        MemFree(voxels);
+
         Mesh out{};
+
+        out.vertexCount = vertices.size() / 3;
+        out.triangleCount = out.vertexCount / 3;
+
+        if (out.vertexCount == 0) return out;
+
+        out.vertices = (float*)MemAlloc(vertices.size() * sizeof(float));
+        out.colors = (unsigned char*)MemAlloc(colors.size());
+
+        memcpy(out.vertices, vertices.data(), vertices.size() * sizeof(float));
+        memcpy(out.colors, colors.data(), colors.size());
+        TIMER_END(mesh_differential);
         return out;
     }
     Mesh MergeMeshes(const Mesh& a, const Mesh& b, float res = 16.0f) {
+        TIMER_START(begin_the_merge);
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
         
@@ -373,6 +503,8 @@ struct CSGNode {
                 for (int x = 0; x < std::min(widthB,width-dxB); x++) dst[x] |= src[x];
             }
         }  
+        TIMER_END(begin_the_merge);
+        TIMER_START(mesh_merge);
         std::vector<float> vertices;
         std::vector<unsigned char> colors;
 
@@ -391,9 +523,8 @@ struct CSGNode {
 
                     int value = voxels[idx];                    
                     if (value == 0) continue;
-                    Color color = GREEN;
+                    Color color = {b.colors[0],b.colors[1],b.colors[2],b.colors[3]};
                     if (voxels[idx]==1) color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
-                    else color = {b.colors[0],b.colors[1],b.colors[2],b.colors[3]};
 
                     for (int f = 0; f < 6; f++) {
                         int nx = x + directions[f][0];
@@ -441,9 +572,10 @@ struct CSGNode {
 
         memcpy(out.vertices, vertices.data(), vertices.size() * sizeof(float));
         memcpy(out.colors, colors.data(), colors.size());
+        TIMER_END(mesh_merge);
         return out;
     }
-    void GenMesh() {
+    void GenMesh(float res=16.0f) {
         if (isLeaf) {
             if (!alreadyGeneratedPrimitiveMesh) {
                 alreadyGeneratedPrimitiveMesh = true;
@@ -497,18 +629,18 @@ struct CSGNode {
             }
             
         }
-        if (left)  left->GenMesh();
-        if (right) right->GenMesh();
+        if (left)  left->GenMesh(res);
+        if (right) right->GenMesh(res);
         if (left && right) {
             switch (op) {
                 case UNION:
-                    mesh = MergeMeshes(left->mesh, right->mesh);
+                    mesh = MergeMeshes(left->mesh, right->mesh,res);
                     break;
                 case DIFFERENCE:
-                    mesh = DifferenceOfMeshes(left->mesh, right->mesh);
+                    mesh = DifferenceOfMeshes(left->mesh, right->mesh,res);
                     break;
                 case INTERSECTION:
-                    mesh = IntersectMeshes(left->mesh, right->mesh);
+                    mesh = IntersectMeshes(left->mesh, right->mesh,res);
                     break;
             }
         }
@@ -579,67 +711,110 @@ class App {
         SetTraceLogCallback(CustomTraceLog);
     }
     void Run() {
-        Primitive center = {};
-        center.shape = SPHERE;
-        center.position = {0,0,0};
-        center.size = {2,2,2};
-        center.color = BLUE;
+        SetRandomSeed(420);
 
-        Primitive ball = {};
-        ball.shape = SPHERE;
-        ball.size = {1.2f,1.2f,1.2f};
-        ball.color = RED;
+        Primitive ground = {};
+        ground.shape = SPHERE;
+        ground.position = {0,-20,0};
+        ground.size = {24,24,24};
+        ground.color = DARKGREEN;
 
-        CSGNode* root[4];
+        CSGNode* root = MakeLeaf(ground);
 
-        for (int i = 0; i < 4; i++) {
-            root[i] = MakeOp(DIFFERENCE, nullptr, nullptr);
-            root[i]->parentNode = true;
+        TIMER_START(terrain_generation);
+
+        for (int i = 0; i < 16; i++) {
+            Primitive mountain = {};
+            mountain.shape = SPHERE;
+
+            float x = GetRandomValue(-140,140) / 10.0f;
+            float z = GetRandomValue(-140,140) / 10.0f;
+            float radius = GetRandomValue(35,85) / 10.0f;
+
+            float height =
+                sinf(x * 0.3f) * 2.0f +
+                cosf(z * 0.25f) * 2.0f +
+                sinf((x+z) * 0.5f);
+
+            mountain.position = {x,height-2.0f,z};
+            mountain.size = {radius,radius,radius};
+            mountain.color = height > 2.0f ? GRAY : GREEN;
+
+            root = MakeOp(UNION,root,MakeLeaf(mountain));
         }
 
+        for (int i = 0; i < 10; i++) {
+            Primitive cave = {};
+            cave.shape = SPHERE;
+
+            float x = GetRandomValue(-120,120) / 10.0f;
+            float z = GetRandomValue(-120,120) / 10.0f;
+            float radius = GetRandomValue(20,45) / 10.0f;
+
+            cave.position = {
+                x,
+                GetRandomValue(-40,40) / 10.0f,
+                z
+            };
+
+            cave.size = {radius,radius,radius};
+            cave.color = BROWN;
+
+            root = MakeOp(DIFFERENCE,root,MakeLeaf(cave));
+        }
+
+        root->parentNode = true;
+        root->GenMesh(2.0f);
+        root->Upload();
+
+        TIMER_END(terrain_generation);
+
+        printf("Vertices: %d\n",root->mesh.vertexCount);
+        printf("Triangles: %d\n",root->mesh.triangleCount);
+
+        camera.position = {25,20,25};
+        camera.target = {0,0,0};
+
+        bool wireframe = false;
+
+        SetTargetFPS(165);
+
         while (!WindowShouldClose()) {
-            BeginDrawing();
-            rlEnableWireMode();
-            ClearBackground(SKYBLUE);
             UpdateCamera(&camera,CAMERA_FREE);
+
+            if (IsKeyPressed(KEY_F))
+                wireframe = !wireframe;
+
+            BeginDrawing();
+            ClearBackground(SKYBLUE);
+
             BeginMode3D(camera);
 
-            float t = (float)GetTime();
+            if (wireframe) rlEnableWireMode();
 
-            for (int i = 0; i < 4; i++) {
-                root[i]->Clear();
+            root->RenderMesh({0,0,0});
 
-                float angle = t + i * PI * 0.5f;
-                float radius = 1.8f + sinf(t * 2.0f) * 0.4f;
-
-                ball.position = {
-                    cosf(angle) * radius,
-                    sinf(t * 2.0f + i * PI) * 0.8f,
-                    sinf(angle) * radius
-                };
-
-                root[i]->left = MakeLeaf(center);
-                root[i]->right = MakeLeaf(ball);
-
-                root[i]->GenMesh();
-                root[i]->Upload();
-                root[i]->RenderMesh({0,0,0});
-            }
+            if (wireframe) rlDisableWireMode();
 
             EndMode3D();
-            rlDisableWireMode();
-            DrawFPS(0,0);
+
+            DrawFPS(10,10);
+
+            DrawText(TextFormat("Triangles: %d",
+                root->mesh.triangleCount),10,35,20,WHITE);
+
             EndDrawing();
         }
 
-        for (int i = 0; i < 4; i++)
-            delete root[i];
+        delete root;
+    
     }
     ~App() {
         CloseWindow();
     }
 };
 int main() {
-    App app;
-    app.Run();
+    App *app = new App;
+
+    app->Run();
 }
