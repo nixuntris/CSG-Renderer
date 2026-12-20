@@ -50,17 +50,19 @@ const int directions[6][3] = {
     {0,-1,0}, 
     {0,1,0}
 };
-#define Push(X, Y, Z) do { \
-    int px = (X), py = (Y), pz = (Z); \
-    if (px < 0 || px >= width || \
-        py < 0 || py >= height || \
-        pz < 0 || pz >= depth) break; \
-    int idx = INDEX(px, py, pz, width, height, depth); \
-    if (voxels[idx] != 0) break; \
-    voxels[idx] = 3; \
-    q.push({(float)px, (float)py, (float)pz}); \
+#define PushBit(ID) do { \
+    int idx = (ID); \
+    uint64_t bit = 1ULL << (idx & 63); \
+    int word = idx >> 6; \
+    if ((occupancy[word] | visited[word]) & bit) break; \
+    visited[word] |= bit; \
+    q.push(idx); \
 } while (0)
-
+#define ReadBits(occupancy, id, words) ( \
+    ((occupancy)[(id) >> 6] >> ((id) & 63)) | \
+    ((((id) & 63) && (((id) >> 6) + 1 < (words))) ? \
+    ((occupancy)[((id) >> 6) + 1] << (64 - ((id) & 63))) : 0ULL) \
+)
 #define Distance(v1, v2) (sqrtf( \
     ((v2).x - (v1).x) * ((v2).x - (v1).x) + \
     ((v2).y - (v1).y) * ((v2).y - (v1).y) + \
@@ -105,6 +107,8 @@ struct CSGNode {
     uint8_t *childVoxelsB = nullptr;
     BoundingBox boxA; 
     BoundingBox boxB;
+    uint64_t *occupancyA;
+    uint64_t *occupancyB;
     int widthB;
     int heightB;
     int depthB;
@@ -119,32 +123,48 @@ struct CSGNode {
 
         MemFree(childVoxelsA);
         MemFree(childVoxelsB);
+        MemFree(occupancyA);
+        MemFree(occupancyB);
     }
     void PrecomputeMeshData(const Mesh& a, const Mesh& b, float res = 16.0f) {
 
         printf("Precompute\n");
         TIMER_START(precompute);
-        auto FloodFill = [&](uint8_t* voxels, uint8_t value, int width, int height, int depth) {
-            std::queue<Vector3> q;
+        auto FloodFill = [&](uint64_t* occupancy, uint8_t* voxels, uint8_t value, int width, int height, int depth) {
 
-            Push(width-1, height-1, depth-1);
+            int size = width * height * depth;
+            int words = (size + 63) / 64;
+            int slice = width * height;
+
+            std::vector<uint64_t> visited(words, 0);
+            std::queue<int> q;
+
+            PushBit(size - 1);
 
             while (!q.empty()) {
-                Vector3 p = q.front();
+                int id = q.front();
                 q.pop();
 
-                Push(p.x + 1, p.y, p.z);
-                Push(p.x - 1, p.y, p.z);
-                Push(p.x, p.y + 1, p.z);
-                Push(p.x, p.y - 1, p.z);
-                Push(p.x, p.y, p.z + 1);
-                Push(p.x, p.y, p.z - 1);
+                int x = id % width;
+                int y = (id / width) % height;
+                int z = id / slice;
+
+                if (x + 1 < width)  PushBit(id + 1);
+                if (x > 0)          PushBit(id - 1);
+                if (y + 1 < height) PushBit(id + width);
+                if (y > 0)          PushBit(id - width);
+                if (z + 1 < depth)  PushBit(id + slice);
+                if (z > 0)          PushBit(id - slice);
             }
 
-            for (int i = 0; i < width * height * depth; i++) {
-                if (voxels[i] == 0) voxels[i] = value;
-                else if (voxels[i] == 3) voxels[i] = 0;
-            }
+            for (int i = 0; i < words; i++)
+                occupancy[i] = ~visited[i];
+
+            if (size & 63)
+                occupancy[words - 1] &= (1ULL << (size & 63)) - 1;
+
+            for (int i = 0; i < size; i++)
+                voxels[i] = ((occupancy[i >> 6] >> (i & 63)) & 1ULL) * value;
         };
         widthA  = (int)std::ceil((boxA.max.x - boxA.min.x) * res) + 3;
         heightA = (int)std::ceil((boxA.max.y - boxA.min.y) * res) + 3;
@@ -165,13 +185,17 @@ struct CSGNode {
             MemFree(childVoxelsB);
 
         }
-
+        
+        occupancyA = (uint64_t*)MemAlloc((widthA*heightA*depthA+63)/64*sizeof(uint64_t));
+        occupancyB = (uint64_t*)MemAlloc((widthB*heightB*depthB+63)/64*sizeof(uint64_t));
         childVoxelsA = (uint8_t*)MemAlloc(widthA*heightA*depthA);
         childVoxelsB = (uint8_t*)MemAlloc(widthB*heightB*depthB);
 
         alreadyMeshed = true;
         memset(childVoxelsA,0,widthA*heightA*depthA);
         memset(childVoxelsB,0,widthB*heightB*depthB);
+        memset(occupancyA,0,(widthA*heightA*depthA+63)/64*sizeof(uint64_t));
+        memset(occupancyB,0,(widthB*heightB*depthB+63)/64*sizeof(uint64_t));
         recompute = false;
         for (int i = 0; i < a.vertexCount/3; i++) {
             Vector3 pointA = {a.vertices[(i*3)*3]   + offsetXA, a.vertices[(i*3)*3+1]  + offsetYA, a.vertices[(i*3)*3+2]   + offsetZA};
@@ -189,8 +213,11 @@ struct CSGNode {
                     int x = (pointA.x * w + pointB.x * s + pointC.x * t) * res;
                     int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
                     int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
-                    if (x >= 0 && x < widthA && y >= 0 && y < heightA && z >= 0 && z < depthA)
-                        childVoxelsA[INDEX(x,y,z,widthA,heightA,depthA)] = 1;
+                    if (x >= 0 && x < widthA && y >= 0 && y < heightA && z >= 0 && z < depthA) {
+                        int id = INDEX(x,y,z,widthA,heightA,depthA);
+                        occupancyA[id >> 6] |= 1ULL << (id & 63);
+                    }
+                        
                 }
             }
         }
@@ -212,22 +239,23 @@ struct CSGNode {
                     int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
                     int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
 
-                    if (x >= 0 && x < widthB && y >= 0 && y < heightB && z >= 0 && z < depthB)
-                        childVoxelsB[INDEX(x,y,z,widthB,heightB,depthB)] = 2;
+                    if (x >= 0 && x < widthB && y >= 0 && y < heightB && z >= 0 && z < depthB) {
+                        int id = INDEX(x,y,z,widthB,heightB,depthB);
+                        occupancyB[id >> 6] |= 1ULL << (id & 63);
+
+                    }
                 }
             }
         }
 
-        FloodFill(childVoxelsA, 1, widthA, heightA, depthA);
-        FloodFill(childVoxelsB, 2, widthB, heightB, depthB);
+        FloodFill(occupancyA,childVoxelsA, 1, widthA, heightA, depthA);
+        FloodFill(occupancyB,childVoxelsB, 2, widthB, heightB, depthB);
         TIMER_END(precompute);
     }
     Mesh IntersectMeshes(const Mesh& a, const Mesh& b, float res = 16.0f) {
-        TIMER_START(generate_voxelized_csg);
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
-
-
+        
         double minX = std::min(boxA.min.x,boxB.min.x);
         double minY = std::min(boxA.min.y,boxB.min.y);
         double minZ = std::min(boxA.min.z,boxB.min.z);
@@ -256,22 +284,48 @@ struct CSGNode {
 
         int dxB = (int)round((boxB.min.x - minX) * res);
         int dyB = (int)round((boxB.min.y - minY) * res);
-        int dzB = (int)round((boxB.min.z - minZ) * res);
-        for (int z = 0; z < depthA && z + dzA < depth; z++) {
-            for (int y = 0; y < heightA && y + dyA < height; y++) {
-                memcpy(voxels + INDEX(dxA,y+dyA,z+dzA,width,height,depth),childVoxelsA + INDEX(0,y,z,widthA,heightA,depthA),std::min(widthA,width-dxA));
+        int dzB = (int)round((boxB.min.z - minZ) * res);int startX = std::max(dxA, dxB);
+        int startY = std::max(dyA, dyB);
+        int startZ = std::max(dzA, dzB);
+
+        int endX = std::min(width,  std::min(dxA + widthA, dxB + widthB));
+        int endY = std::min(height, std::min(dyA + heightA, dyB + heightB));
+        int endZ = std::min(depth,  std::min(dzA + depthA, dzB + depthB));
+
+        int wordsA = (widthA*heightA*depthA+63)/64;
+        int wordsB = (widthB*heightB*depthB+63)/64;
+
+        int voxelCount = 0;
+
+        for (int z = startZ; z < endZ; z++) {
+            for (int y = startY; y < endY; y++) {
+                for (int x = startX; x < endX; x += 64) {
+                    int idA = INDEX(x-dxA,y-dyA,z-dzA,widthA,heightA,depthA);
+                    int idB = INDEX(x-dxB,y-dyB,z-dzB,widthB,heightB,depthB);
+
+                    uint64_t mask = ReadBits(occupancyA,idA,wordsA)
+                                & ReadBits(occupancyB,idB,wordsB);
+
+                    int remaining = endX - x;
+
+                    if (remaining < 64)
+                        mask &= (1ULL << remaining) - 1;
+
+                    voxelCount += __popcnt64(mask);
+
+                    int idx = INDEX(x,y,z,width,height,depth);
+
+                    while (mask) {
+                        unsigned long bit;
+                        _BitScanForward64(&bit, mask);
+
+                        voxels[idx + bit] = 3;
+
+                        mask &= mask - 1;
+                    }
+                }
             }
         }
-
-        for (int z = 0; z < depthB && z + dzB < depth; z++) {
-            for (int y = 0; y < heightB && y + dyB < height; y++) {
-                uint8_t *dst = voxels + INDEX(dxB,y+dyB,z+dzB,width,height,depth);
-                uint8_t *src = childVoxelsB + INDEX(0,y,z,widthB,heightB,depthB);
-
-                for (int x = 0; x < std::min(widthB,width-dxB); x++) dst[x] |= src[x];
-            }
-        }  
-        TIMER_END(generate_voxelized_csg);
         TIMER_START(mesh_differential);
 
 
@@ -308,7 +362,6 @@ struct CSGNode {
                     }
                 }
             }
-
             out.vertexCount = faceCount*3;
             out.triangleCount = faceCount;
 
@@ -319,7 +372,7 @@ struct CSGNode {
             }
 
             out.vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
-            out.colors = (unsigned char*)MemAlloc(faceCount*12);
+            out.colors = (unsigned char*)MemAlloc(out.vertexCount);
             voxelCounter = 0;
             int verticeId = 0;
             int colorId = 0;
@@ -331,12 +384,6 @@ struct CSGNode {
                         if (voxels[idx]!=3) continue;
 
                         if (value == 0) continue;
-                        Color color = {
-                            (unsigned char)((a.colors[0] + b.colors[0]) / 2),
-                            (unsigned char)((a.colors[1] + b.colors[1]) / 2),
-                            (unsigned char)((a.colors[2] + b.colors[2]) / 2),
-                            255
-                        };
                         for (int f = 0; f < 6; f++) {
                             if (faceChecks[voxelCounter] & (1u<<f)) {
                                 int v0 = faces[f][0];
@@ -348,10 +395,7 @@ struct CSGNode {
                                     out.vertices[verticeId++] = (y + 2*corners[v][1] - corners[v0][1]) / res - offsetY;
                                     out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
 
-                                    out.colors[colorId++] = color.r;
-                                    out.colors[colorId++] = color.g;
-                                    out.colors[colorId++] = color.b;
-                                    out.colors[colorId++] = color.a;
+                                    out.colors[colorId++] = 4;
                                 }
                             }
                         }
@@ -416,6 +460,7 @@ struct CSGNode {
                 for (int x = 0; x < std::min(widthB,width-dxB); x++) dst[x] |= src[x];
             }
         }  
+        
         TIMER_END(generate_voxelized_csg);
         Mesh out{};
         if (renderMeshes) {
@@ -462,7 +507,7 @@ struct CSGNode {
             }
 
             out.vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
-            out.colors = (unsigned char*)MemAlloc(faceCount*12);
+            out.colors = (unsigned char*)MemAlloc(out.vertexCount);
             voxelCounter = 0;
             int verticeId = 0;
             int colorId = 0;
@@ -487,9 +532,6 @@ struct CSGNode {
                                     out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
 
                                     out.colors[colorId++] = color.r;
-                                    out.colors[colorId++] = color.g;
-                                    out.colors[colorId++] = color.b;
-                                    out.colors[colorId++] = color.a;
                                 }
                             }
                         }
@@ -521,9 +563,7 @@ struct CSGNode {
         int height = (int)std::ceil((maxY - minY) * res) + 3;
         int depth  = (int)std::ceil((maxZ - minZ) * res) + 3;
         uint8_t *voxels = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
-        for (int i = 0; i < int(width)*int(height)*int(depth); i++) {
-            voxels[i] = 0;
-        }
+        memset(voxels,0,width*height*depth);
         if (recompute) {
             PrecomputeMeshData(a,b,res);
         }
@@ -593,7 +633,7 @@ struct CSGNode {
             }
 
             out.vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
-            out.colors = (unsigned char*)MemAlloc(faceCount*12);
+            out.colors = (unsigned char*)MemAlloc(out.vertexCount);
             voxelCounter = 0;
             int verticeId = 0;
             int colorId = 0;
@@ -618,10 +658,7 @@ struct CSGNode {
                                     out.vertices[verticeId++] = (y + 2*corners[v][1] - corners[v0][1]) / res - offsetY;
                                     out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
 
-                                    out.colors[colorId++] = color.r;
-                                    out.colors[colorId++] = color.g;
-                                    out.colors[colorId++] = color.b;
-                                    out.colors[colorId++] = color.a;
+                                    out.colors[colorId++] = 2;
                                 }
                             }
                         }
@@ -712,8 +749,27 @@ struct CSGNode {
         if (!renderMeshes) return;
         if (uploadedMesh || mesh.vertexCount == 0)
             return;
-        if (mesh.vaoId == 0)
+
+        if (mesh.vaoId == 0) {
+            uint8_t* indices = mesh.colors;
+            mesh.colors = nullptr;
+
             UploadMesh(&mesh, false);
+
+            rlEnableVertexArray(mesh.vaoId);
+
+            mesh.vboId[3] = rlLoadVertexBuffer(indices, mesh.vertexCount, false);
+
+            rlEnableVertexBuffer(mesh.vboId[3]);
+            rlSetVertexAttribute(3, 1, RL_UNSIGNED_BYTE, false, 0, 0);
+            rlEnableVertexAttribute(3);
+
+            rlDisableVertexBuffer();
+            rlDisableVertexArray();
+
+            mesh.colors = indices;
+        }
+
         model = LoadModelFromMesh(mesh);
         model.materials[0].shader = shader;
         uploadedMesh = true;
