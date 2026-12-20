@@ -11,13 +11,13 @@
 #include <cstdio>
 #include <intrin.h>
 #define TIMER_START(name) auto name = std::chrono::steady_clock::now()
-
-#define TIMER_END(name) printf(#name ": %.3f ms\n", \
+const bool outputTimers = true;
+#define TIMER_END(name) if (outputTimers) printf(#name ": %.3f ms\n", \
     std::chrono::duration<double, std::milli>( \
     std::chrono::steady_clock::now() - name).count())
 const Color colors[10] = {GRAY,BROWN,GREEN,RED,BLUE,YELLOW,DARKGREEN,BROWN};
 #define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
-bool renderMeshes = false;
+bool renderMeshes = true;
 enum PRIMITIVE_TYPE {
     SPHERE = 0,
     BOX = 1,
@@ -34,13 +34,13 @@ const int corners[8][3] = {
     {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
     {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
 };
-const int faces[6][6] = {
-    {0,3,2, 0,2,1},
-    {4,5,6, 4,6,7},
-    {0,4,7, 0,7,3},
-    {1,2,6, 1,6,5},
-    {0,1,5, 0,5,4},
-    {3,7,6, 3,6,2}
+const int faces[6][3] = {
+    {1,2,5}, // +X
+    {0,4,3}, // -X
+    {3,7,2}, // +Y
+    {0,1,4}, // -Y
+    {4,5,7}, // +Z
+    {0,3,1}  // -Z
 };
 const int directions[6][3] = {
     {0,0,-1},
@@ -121,7 +121,7 @@ struct CSGNode {
         MemFree(childVoxelsB);
     }
     void PrecomputeMeshData(const Mesh& a, const Mesh& b, float res = 16.0f) {
-        
+
         printf("Precompute\n");
         TIMER_START(precompute);
         auto FloodFill = [&](uint8_t* voxels, uint8_t value, int width, int height, int depth) {
@@ -149,14 +149,14 @@ struct CSGNode {
         widthA  = (int)std::ceil((boxA.max.x - boxA.min.x) * res) + 3;
         heightA = (int)std::ceil((boxA.max.y - boxA.min.y) * res) + 3;
         depthA  = (int)std::ceil((boxA.max.z - boxA.min.z) * res) + 3;
-                
+
         double offsetXA = -boxA.min.x;
         double offsetYA = -boxA.min.y;
         double offsetZA = -boxA.min.z;
         widthB  = (int)std::ceil((boxB.max.x - boxB.min.x) * res) + 3;
         heightB = (int)std::ceil((boxB.max.y - boxB.min.y) * res) + 3;
         depthB  = (int)std::ceil((boxB.max.z - boxB.min.z) * res) + 3;
-            
+
         double offsetXB = -boxB.min.x;
         double offsetYB = -boxB.min.y;
         double offsetZB = -boxB.min.z;
@@ -165,10 +165,10 @@ struct CSGNode {
             MemFree(childVoxelsB);
 
         }
-            
+
         childVoxelsA = (uint8_t*)MemAlloc(widthA*heightA*depthA);
         childVoxelsB = (uint8_t*)MemAlloc(widthB*heightB*depthB);
-            
+
         alreadyMeshed = true;
         memset(childVoxelsA,0,widthA*heightA*depthA);
         memset(childVoxelsB,0,widthB*heightB*depthB);
@@ -226,8 +226,8 @@ struct CSGNode {
         TIMER_START(generate_voxelized_csg);
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
-        
-        
+
+
         double minX = std::min(boxA.min.x,boxB.min.x);
         double minY = std::min(boxA.min.y,boxB.min.y);
         double minZ = std::min(boxA.min.z,boxB.min.z);
@@ -240,12 +240,12 @@ struct CSGNode {
         int width  = (int)std::ceil((maxX - minX) * res) + 3;
         int height = (int)std::ceil((maxY - minY) * res) + 3;
         int depth  = (int)std::ceil((maxZ - minZ) * res) + 3;
-        
+
         uint8_t *voxels = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
         for (int i = 0; i < int(width)*int(height)*int(depth); i++) {
             voxels[i] = 0;
         }
-        
+
         if (recompute) {
             PrecomputeMeshData(a,b,res);
         }
@@ -273,8 +273,8 @@ struct CSGNode {
         }  
         TIMER_END(generate_voxelized_csg);
         TIMER_START(mesh_differential);
-        
-        
+
+
         Mesh out{};
 
         if (renderMeshes) {
@@ -285,8 +285,6 @@ struct CSGNode {
 
             uint8_t* faceChecks = (uint8_t*)MemAlloc(voxelCount); 
             memset(faceChecks,0,voxelCount);
-
-
             int voxelCounter = 0;
             int faceCount = 0;
             int slice = width * height;
@@ -310,14 +308,18 @@ struct CSGNode {
                     }
                 }
             }
-            
-            out.vertexCount = faceCount*6;
-            out.triangleCount = out.vertexCount / 3;
 
-            if (out.vertexCount == 0) return out;
+            out.vertexCount = faceCount*3;
+            out.triangleCount = faceCount;
 
-            out.vertices = (float*)MemAlloc(faceCount*6*3 * sizeof(float));
-            out.colors = (unsigned char*)MemAlloc(faceCount*24);
+            if (out.vertexCount == 0) {
+                MemFree(faceChecks);
+                MemFree(voxels);
+                return out;
+            }
+
+            out.vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
+            out.colors = (unsigned char*)MemAlloc(faceCount*12);
             voxelCounter = 0;
             int verticeId = 0;
             int colorId = 0;
@@ -327,7 +329,7 @@ struct CSGNode {
                         int idx = INDEX(x,y,z,width,height,depth);
                         int value = voxels[idx];
                         if (voxels[idx]!=3) continue;
-                        
+
                         if (value == 0) continue;
                         Color color = {
                             (unsigned char)((a.colors[0] + b.colors[0]) / 2),
@@ -337,26 +339,27 @@ struct CSGNode {
                         };
                         for (int f = 0; f < 6; f++) {
                             if (faceChecks[voxelCounter] & (1u<<f)) {
-                                for (int i = 0; i < 6; i++) {
-                                    int v = faces[f][i];
-                                    
-                                    out.vertices[verticeId++] = ((x + corners[v][0]) / res - offsetX);
-                                    out.vertices[verticeId++] = ((y + corners[v][1]) / res - offsetY);
-                                    out.vertices[verticeId++] = ((z + corners[v][2]) / res - offsetZ);
+                                int v0 = faces[f][0];
 
-                                    out.colors[colorId++] = (color.r);
-                                    out.colors[colorId++] = (color.g);
-                                    out.colors[colorId++] = (color.b);
-                                    out.colors[colorId++] = (color.a);
+                                for (int i = 0; i < 3; i++) {
+                                    int v = faces[f][i];
+
+                                    out.vertices[verticeId++] = (x + 2*corners[v][0] - corners[v0][0]) / res - offsetX;
+                                    out.vertices[verticeId++] = (y + 2*corners[v][1] - corners[v0][1]) / res - offsetY;
+                                    out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
+
+                                    out.colors[colorId++] = color.r;
+                                    out.colors[colorId++] = color.g;
+                                    out.colors[colorId++] = color.b;
+                                    out.colors[colorId++] = color.a;
                                 }
-                                
                             }
                         }
                         voxelCounter++;
                     }
                 }
             }
-                
+            MemFree(faceChecks);
 
             TIMER_END(mesh_differential);
 
@@ -368,8 +371,8 @@ struct CSGNode {
         TIMER_START(generate_voxelized_csg);
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
-        
-        
+
+
         double minX = std::min(boxA.min.x,boxB.min.x);
         double minY = std::min(boxA.min.y,boxB.min.y);
         double minZ = std::min(boxA.min.z,boxB.min.z);
@@ -382,12 +385,12 @@ struct CSGNode {
         int width  = (int)std::ceil((maxX - minX) * res) + 3;
         int height = (int)std::ceil((maxY - minY) * res) + 3;
         int depth  = (int)std::ceil((maxZ - minZ) * res) + 3;
-        
+
         uint8_t *voxels = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
         for (int i = 0; i < int(width)*int(height)*int(depth); i++) {
             voxels[i] = 0;
         }
-        
+
         if (recompute) {
             PrecomputeMeshData(a,b,res);
         }
@@ -420,61 +423,81 @@ struct CSGNode {
             TIMER_START(mesh_differential);
             int voxelCount = 0;
             for (int z = 0; z < width*depth*height; z++) {
-                if (voxels[z]==1) voxelCount++;
+                voxelCount+=(voxels[z]==1);
             }
-            std::vector<float> vertices;
-            std::vector<unsigned char> colors;
-            vertices.reserve(voxelCount*36);
-            colors.reserve(voxelCount*4);
-            
+
+            uint8_t* faceChecks = (uint8_t*)MemAlloc(voxelCount); 
+            memset(faceChecks,0,voxelCount);
+            int voxelCounter = 0;
+            int faceCount = 0;
+            int slice = width * height;
             for (int z = 0; z < depth; z++) {
                 for (int y = 0; y < height; y++) {
                     for (int x = 0; x < width; x++) {
                         int idx = INDEX(x,y,z,width,height,depth);
 
-                        int value = voxels[idx];
-                        if (voxels[idx]!=1) continue;
-                        
-                        if (value == 0) continue;
-                        Color color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
-                        for (int f = 0; f < 6; f++) {
-                            int nx = x + directions[f][0];
-                            int ny = y + directions[f][1];
-                            int nz = z + directions[f][2];
+                        if (voxels[idx] != 1) continue;
 
-                            if (nx >= 0 && nx < width && ny >= 0 && ny < height && nz >= 0 && nz < depth) {
-                                if (voxels[INDEX(nx,ny,nz,width,height,depth)] == 1) continue;
-                            }
+                        uint8_t mask =
+                            ((x == width-1  || voxels[idx+1]     != 1) << 0) |
+                            ((x == 0        || voxels[idx-1]     != 1) << 1) |
+                            ((y == height-1 || voxels[idx+width] != 1) << 2) |
+                            ((y == 0        || voxels[idx-width] != 1) << 3) |
+                            ((z == depth-1  || voxels[idx+slice] != 1) << 4) |
+                            ((z == 0        || voxels[idx-slice] != 1) << 5);
 
-                            for (int i = 0; i < 6; i++) {
-                                int v = faces[f][i];
-
-                                vertices.push_back((x + corners[v][0]) / res - offsetX);
-                                vertices.push_back((y + corners[v][1]) / res - offsetY);
-                                vertices.push_back((z + corners[v][2]) / res - offsetZ);
-
-                                colors.push_back(color.r);
-                                colors.push_back(color.g);
-                                colors.push_back(color.b);
-                                colors.push_back(color.a);
-                            }
-                        }
+                        faceChecks[voxelCounter++] = mask;
+                        faceCount += __popcnt(mask);
                     }
                 }
             }
-            colors.shrink_to_fit();
-            vertices.shrink_to_fit();
 
-            out.vertexCount = vertices.size() / 3;
-            out.triangleCount = out.vertexCount / 3;
+            out.vertexCount = faceCount*3;
+            out.triangleCount = faceCount;
 
-            if (out.vertexCount == 0) return out;
+            if (out.vertexCount == 0) {
+                MemFree(faceChecks);
+                MemFree(voxels);
+                return out;
+            }
 
-            out.vertices = (float*)MemAlloc(vertices.size() * sizeof(float));
-            out.colors = (unsigned char*)MemAlloc(colors.size());
+            out.vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
+            out.colors = (unsigned char*)MemAlloc(faceCount*12);
+            voxelCounter = 0;
+            int verticeId = 0;
+            int colorId = 0;
+            for (int z = 0; z < depth; z++) {
+                for (int y = 0; y < height; y++) {
+                    for (int x = 0; x < width; x++) {
+                        int idx = INDEX(x,y,z,width,height,depth);
+                        int value = voxels[idx];
+                        if (voxels[idx]!=1) continue;
 
-            memcpy(out.vertices, vertices.data(), vertices.size() * sizeof(float));
-            memcpy(out.colors, colors.data(), colors.size());
+                        if (value == 0) continue;
+                        Color color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
+                        for (int f = 0; f < 6; f++) {
+                            if (faceChecks[voxelCounter] & (1u<<f)) {
+                                int v0 = faces[f][0];
+
+                                for (int i = 0; i < 3; i++) {
+                                    int v = faces[f][i];
+
+                                    out.vertices[verticeId++] = (x + 2*corners[v][0] - corners[v0][0]) / res - offsetX;
+                                    out.vertices[verticeId++] = (y + 2*corners[v][1] - corners[v0][1]) / res - offsetY;
+                                    out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
+
+                                    out.colors[colorId++] = color.r;
+                                    out.colors[colorId++] = color.g;
+                                    out.colors[colorId++] = color.b;
+                                    out.colors[colorId++] = color.a;
+                                }
+                            }
+                        }
+                        voxelCounter++;
+                    }
+                }
+            }
+            MemFree(faceChecks);
             TIMER_END(mesh_differential);
         }
         MemFree(voxels);
@@ -484,7 +507,7 @@ struct CSGNode {
         TIMER_START(begin_the_merge);
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
-        
+
         double minX = std::min(boxA.min.x,boxB.min.x);
         double minY = std::min(boxA.min.y,boxB.min.y);
         double minZ = std::min(boxA.min.z,boxB.min.z);
@@ -529,71 +552,87 @@ struct CSGNode {
         Mesh out{};
         if (renderMeshes) {
             TIMER_START(mesh_merge);
-            std::vector<float> vertices;
-            std::vector<unsigned char> colors;
-
             int voxelCount = 0;
-            for (int i = 0; i < width*depth*height; i++) {
-                voxelCount+=voxels[i]!=0;
-
+            for (int z = 0; z < width*depth*height; z++) {
+                voxelCount+=(voxels[z]!=0);
             }
-            vertices.reserve(voxelCount*36);
-            colors.reserve(voxelCount*4);
+
+            uint8_t* faceChecks = (uint8_t*)MemAlloc(voxelCount); 
+            memset(faceChecks,0,voxelCount);
+            int voxelCounter = 0;
+            int faceCount = 0;
+            int slice = width * height;
             for (int z = 0; z < depth; z++) {
                 for (int y = 0; y < height; y++) {
                     for (int x = 0; x < width; x++) {
                         int idx = INDEX(x,y,z,width,height,depth);
 
-                        int value = voxels[idx];                    
+                        if (voxels[idx] == 0) continue;
+
+                        uint8_t mask =
+                            ((x == width-1  || voxels[idx+1]     == 0) << 0) |
+                            ((x == 0        || voxels[idx-1]     == 0) << 1) |
+                            ((y == height-1 || voxels[idx+width] == 0) << 2) |
+                            ((y == 0        || voxels[idx-width] == 0) << 3) |
+                            ((z == depth-1  || voxels[idx+slice] == 0) << 4) |
+                            ((z == 0        || voxels[idx-slice] == 0) << 5);
+
+                        faceChecks[voxelCounter++] = mask;
+                        faceCount += __popcnt(mask);
+                    }
+                }
+            }
+
+            out.vertexCount = faceCount*3;
+            out.triangleCount = faceCount;
+
+            if (out.vertexCount == 0) {
+                MemFree(faceChecks);
+                MemFree(voxels);
+                return out;
+            }
+
+            out.vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
+            out.colors = (unsigned char*)MemAlloc(faceCount*12);
+            voxelCounter = 0;
+            int verticeId = 0;
+            int colorId = 0;
+            for (int z = 0; z < depth; z++) {
+                for (int y = 0; y < height; y++) {
+                    for (int x = 0; x < width; x++) {
+                        int idx = INDEX(x,y,z,width,height,depth);
+                        int value = voxels[idx];
+
                         if (value == 0) continue;
                         Color color = {b.colors[0],b.colors[1],b.colors[2],b.colors[3]};
                         if (voxels[idx]==1) color = {a.colors[0],a.colors[1],a.colors[2],a.colors[3]};
 
                         for (int f = 0; f < 6; f++) {
-                            int nx = x + directions[f][0];
-                            int ny = y + directions[f][1];
-                            int nz = z + directions[f][2];
+                            if (faceChecks[voxelCounter] & (1u<<f)) {
+                                int v0 = faces[f][0];
 
-                            if (nx >= 0 && nx < width &&
-                                ny >= 0 && ny < height &&
-                                nz >= 0 && nz < depth) {
+                                for (int i = 0; i < 3; i++) {
+                                    int v = faces[f][i];
 
-                                int ni = INDEX(nx,ny,nz,width,height,depth);
-                                if (voxels[ni] != 0) continue;
-                            }
+                                    out.vertices[verticeId++] = (x + 2*corners[v][0] - corners[v0][0]) / res - offsetX;
+                                    out.vertices[verticeId++] = (y + 2*corners[v][1] - corners[v0][1]) / res - offsetY;
+                                    out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
 
-                            for (int i = 0; i < 6; i++) {
-                                int v = faces[f][i];
-
-                                vertices.push_back((x + corners[v][0]) / res - offsetX);
-                                vertices.push_back((y + corners[v][1]) / res - offsetY);
-                                vertices.push_back((z + corners[v][2]) / res - offsetZ);
-
-                                colors.push_back(color.r);
-                                colors.push_back(color.g);
-                                colors.push_back(color.b);
-                                colors.push_back(color.a);
+                                    out.colors[colorId++] = color.r;
+                                    out.colors[colorId++] = color.g;
+                                    out.colors[colorId++] = color.b;
+                                    out.colors[colorId++] = color.a;
+                                }
                             }
                         }
+                        voxelCounter++;
                     }
                 }
             }
-            colors.shrink_to_fit();
-            vertices.shrink_to_fit();
-
-            out.vertexCount = vertices.size() / 3;
-            out.triangleCount = out.vertexCount / 3;
-
-            if (out.vertexCount == 0) return out;
-
-            out.vertices = (float*)MemAlloc(vertices.size() * sizeof(float));
-            out.colors = (unsigned char*)MemAlloc(colors.size());
-
-            memcpy(out.vertices, vertices.data(), vertices.size() * sizeof(float));
-            memcpy(out.colors, colors.data(), colors.size());
+            MemFree(faceChecks);
             TIMER_END(mesh_merge);
         }
-        
+
         MemFree(voxels);
         return out;
     }
@@ -649,7 +688,7 @@ struct CSGNode {
                 }
                 return;
             }
-            
+
         }
         if (left)  left->GenMesh(res);
         if (right) right->GenMesh(res);
@@ -669,13 +708,14 @@ struct CSGNode {
         else if (left)  mesh = left->mesh;
         else if (right) mesh = right->mesh;
     }
-    void Upload() {
+    void Upload(Shader shader) {
         if (!renderMeshes) return;
         if (uploadedMesh || mesh.vertexCount == 0)
             return;
         if (mesh.vaoId == 0)
             UploadMesh(&mesh, false);
         model = LoadModelFromMesh(mesh);
+        model.materials[0].shader = shader;
         uploadedMesh = true;
     }
     inline void RenderMesh(Vector3 position) {
@@ -720,15 +760,17 @@ void CustomTraceLog(int msgType, const char *text, va_list args) {} //force rayl
 class App {
     Camera camera;
     public:
+    Shader shader;
     App(int width=1280, int height=720) {
         InitWindow(width,height,"a");
-        camera.position = {10,10,10};
-        camera.target = {0,0,0};
-        camera.up = {0,1,0};
-        camera.fovy = 90;
-        camera.projection = CAMERA_PERSPECTIVE;
+        this->camera.position = {10,10,10};
+        this->camera.target = {0,0,0};
+        this->camera.up = {0,1,0};
+        this->camera.fovy = 90;
+        this->camera.projection = CAMERA_PERSPECTIVE;
         DisableCursor();
         SetTraceLogCallback(CustomTraceLog);
+        this->shader = LoadShader("mesh.vs", "mesh.fs");
     }
     void Run() {
         Primitive center = {};
@@ -749,10 +791,8 @@ class App {
             root[i]->parentNode = true;
         }
         int frame = 0;
-        SetTargetFPS(60);
         while (!WindowShouldClose()) {
             BeginDrawing();
-            rlEnableWireMode();
             ClearBackground(SKYBLUE);
             UpdateCamera(&camera,CAMERA_FREE);
             BeginMode3D(camera);
@@ -774,18 +814,15 @@ class App {
                 root[i]->left = MakeLeaf(center);
                 root[i]->right = MakeLeaf(ball);
 
-                root[i]->GenMesh(50);
-                root[i]->Upload();
+                root[i]->GenMesh(16);
+                root[i]->Upload(shader);
+
                 if (renderMeshes) root[i]->RenderMesh({0,0,0});
-                frame++;
+
             }
-            if (IsKeyPressed(KEY_F)) {
-                renderMeshes = !renderMeshes;
-            }
+            frame++;
             EndMode3D();
-            rlDisableWireMode();
             DrawFPS(0,0);
-            DrawText("Press F to switch renders", 0,25,25,BLACK);
             EndDrawing();
         }
 
