@@ -11,7 +11,7 @@
 #include <cstdio>
 #include <intrin.h>
 #define TIMER_START(name) auto name = std::chrono::steady_clock::now()
-const bool outputTimers = true;
+const bool outputTimers = false;
 #define TIMER_END(name) if (outputTimers) printf(#name ": %.3f ms\n", \
     std::chrono::duration<double, std::milli>( \
     std::chrono::steady_clock::now() - name).count())
@@ -772,7 +772,7 @@ class App {
         SetTraceLogCallback(CustomTraceLog);
         this->shader = LoadShader("mesh.vs", "mesh.fs");
     }
-    void Run() {
+        void Run() {
         Primitive center = {};
         center.shape = SPHERE;
         center.position = {0,0,0};
@@ -784,12 +784,31 @@ class App {
         ball.size = {1.2f,1.2f,1.2f};
         ball.color = RED;
 
-        CSGNode* root[4];
+        Primitive box = {};
+        box.shape = BOX;
+        box.position = {0,0,0};
+        box.size = {3,3,3};
+        box.color = GREEN;
 
-        for (int i = 0; i < 4; i++) {
+        Primitive cylinder = {};
+        cylinder.shape = CYLINDER;
+        cylinder.position = {0,-2,0};
+        cylinder.size = {1,4,1};
+        cylinder.color = YELLOW;
+
+        Primitive torus = {};
+        torus.shape = TORUS;
+        torus.position = {0,0,0};
+        torus.size = {0.4f,2.0f,0.4f};
+        torus.color = PURPLE;
+
+        CSGNode* root[16];
+
+        for (int i = 0; i < 16; i++) {
             root[i] = MakeOp(INTERSECTION, nullptr, nullptr);
             root[i]->parentNode = true;
         }
+
         int frame = 0;
         while (!WindowShouldClose()) {
             BeginDrawing();
@@ -798,8 +817,10 @@ class App {
             BeginMode3D(camera);
 
             float t = (float)GetTime();
+            int triangles = 0;
 
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 16; i++) {
+                
                 root[i]->Clear();
 
                 float angle = t + i * PI * 0.5f;
@@ -811,22 +832,118 @@ class App {
                     sinf(angle) * radius
                 };
 
-                root[i]->left = MakeLeaf(center);
-                root[i]->right = MakeLeaf(ball);
+                cylinder.position = {
+                    cosf(angle) * 1.2f,
+                    -2.0f + sinf(t) * 0.5f,
+                    sinf(angle) * 1.2f
+                };
+
+                torus.position = {
+                    cosf(angle) * 0.8f,
+                    sinf(t * 1.5f) * 0.8f,
+                    sinf(angle) * 0.8f
+                };
+
+                Vector3 position = {0,0,0};
+
+                switch (i) {
+                    case 0:
+                    case 1:
+                    case 2:
+                    case 3:
+                        root[i]->op = INTERSECTION;
+                        root[i]->left = MakeLeaf(center);
+                        root[i]->right = MakeLeaf(ball);
+                        break;
+                    case 4:
+                        root[i]->op = DIFFERENCE;
+                        root[i]->left = MakeLeaf(center);
+                        root[i]->right = MakeLeaf(ball);
+                        position = {6,0,0};
+                        break;
+                    case 5:
+                        root[i]->op = UNION;
+                        root[i]->left = MakeLeaf(center);
+                        root[i]->right = MakeLeaf(ball);
+                        position = {-6,0,0};
+                        break;
+                    case 6:
+                        root[i]->op = DIFFERENCE;
+                        root[i]->left = MakeLeaf(box);
+                        root[i]->right = MakeLeaf(cylinder);
+                        position = {0,0,6};
+                        break;
+                    case 7:
+                        root[i]->op = INTERSECTION;
+                        root[i]->left = MakeLeaf(box);
+                        root[i]->right = MakeLeaf(ball);
+                        position = {0,0,-6};
+                        break;
+                    case 8:
+                        root[i]->op = UNION;
+                        root[i]->left = MakeLeaf(box);
+                        root[i]->right = MakeLeaf(cylinder);
+                        position = {6,0,6};
+                        break;
+                    case 9:
+                        root[i]->op = DIFFERENCE;
+                        root[i]->left = MakeLeaf(center);
+                        root[i]->right = MakeLeaf(cylinder);
+                        position = {-6,0,6};
+                        break;
+                    case 10:
+                        root[i]->op = INTERSECTION;
+                        root[i]->left = MakeLeaf(center);
+                        root[i]->right = MakeLeaf(cylinder);
+                        position = {6,0,-6};
+                        break;
+                    case 11:
+                        root[i]->op = UNION;
+                        root[i]->left = MakeLeaf(center);
+                        root[i]->right = MakeLeaf(torus);
+                        position = {-6,0,-6};
+                        break;
+                    case 12:
+                        root[i]->op = DIFFERENCE;
+                        root[i]->left = MakeLeaf(box);
+                        root[i]->right = MakeLeaf(torus);
+                        position = {12,0,0};
+                        break;
+                    case 13:
+                        root[i]->op = INTERSECTION;
+                        root[i]->left = MakeLeaf(center);
+                        root[i]->right = MakeLeaf(torus);
+                        position = {-12,0,0};
+                        break;
+                    case 14:
+                        root[i]->op = UNION;
+                        root[i]->left = MakeLeaf(torus);
+                        root[i]->right = MakeLeaf(ball);
+                        position = {0,0,12};
+                        break;
+                    case 15:
+                        root[i]->op = DIFFERENCE;
+                        root[i]->left = MakeLeaf(torus);
+                        root[i]->right = MakeLeaf(ball);
+                        position = {0,0,-12};
+                        break;
+                }
 
                 root[i]->GenMesh(16);
                 root[i]->Upload(shader);
 
-                if (renderMeshes) root[i]->RenderMesh({0,0,0});
+                triangles += root[i]->mesh.triangleCount;
 
+                if (renderMeshes) root[i]->RenderMesh(position);
             }
+
             frame++;
             EndMode3D();
             DrawFPS(0,0);
             EndDrawing();
         }
 
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 16; i++)
             delete root[i];
     }
     ~App() {
