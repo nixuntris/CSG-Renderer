@@ -772,7 +772,7 @@ class App {
         SetTraceLogCallback(CustomTraceLog);
         this->shader = LoadShader("mesh.vs", "mesh.fs");
     }
-        void Run() {
+    void Run() {
         Primitive center = {};
         center.shape = SPHERE;
         center.position = {0,0,0};
