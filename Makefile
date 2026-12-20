@@ -106,9 +106,9 @@ endif
 CFLAGS += -Wall -std=c++14 -D_DEFAULT_SOURCE -Wno-missing-braces -fopenmp
 
 ifeq ($(BUILD_MODE),DEBUG)
-    CFLAGS += -g -O2
+    CFLAGS += -g -O3
 else
-    CFLAGS += -s -O2
+    CFLAGS += -s -O3
 endif
 
 ifeq ($(PLATFORM),PLATFORM_DESKTOP)
