@@ -1,3 +1,4 @@
+#pragma once
 #include "raylib.h"
 #include <vector>
 #include <cstring>
@@ -10,7 +11,7 @@
 #include <chrono>
 #include <cstdio>
 #include <intrin.h>
-
+#include "CustomModels.hpp"
 #define TIMER_START(name) auto name = std::chrono::steady_clock::now()
 const bool outputTimers = false;
 #define TIMER_END(name) if (outputTimers) printf(#name ": %.3f ms\n", \
@@ -100,6 +101,7 @@ struct CSGNode {
     CSGNode* left, *right;
     Mesh mesh;
     Model model;
+    Vector3 position;
     bool uploadedMesh = false;
     bool parentNode = false;
     bool recompute = true;
@@ -284,7 +286,7 @@ struct CSGNode {
         out->vertexCount = faceCount*3;
         out->triangleCount = faceCount;
         out->vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
-        out->colors = (unsigned char*)MemAlloc(out->vertexCount);
+        out->colors = (unsigned char*)MemAlloc(out->vertexCount * 4);
         int voxelCounter = 0;
         int verticeId = 0;
         int colorId = 0;
@@ -308,6 +310,9 @@ struct CSGNode {
                                 out->vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
 
                                 out->colors[colorId++] = color.r;
+                                out->colors[colorId++] = color.g;
+                                out->colors[colorId++] = color.b;
+                                out->colors[colorId++] = color.a;
                             }
                         }
                     }
@@ -579,7 +584,7 @@ struct CSGNode {
             }
 
             out.vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
-            out.colors = (unsigned char*)MemAlloc(out.vertexCount);
+            out.colors = (unsigned char*)MemAlloc(out.vertexCount * 4);
             voxelCounter = 0;
             int verticeId = 0;
             int colorId = 0;
@@ -604,7 +609,10 @@ struct CSGNode {
                                     out.vertices[verticeId++] = (y + 2*corners[v][1] - corners[v0][1]) / res - offsetY;
                                     out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
 
-                                    out.colors[colorId++] = 2;
+                                    out.colors[colorId++] = color.r;
+                                    out.colors[colorId++] = color.g;
+                                    out.colors[colorId++] = color.b;
+                                    out.colors[colorId++] = color.a;
                                 }
                             }
                         }
@@ -624,16 +632,19 @@ struct CSGNode {
                 alreadyGeneratedPrimitiveMesh = true;
                 switch (primitive.shape) {
                     case SPHERE:
-                        mesh = GenMeshSphere(primitive.size.x, 32, 32);
+                        mesh = SpawnMeshSphere(primitive.size.x, 32, 32);
                         break;
                     case BOX:
-                        mesh = GenMeshCube(primitive.size.x, primitive.size.y, primitive.size.z);
+                        mesh = SpawnMeshCube(primitive.size.x, primitive.size.y, primitive.size.z);
                         break;
                     case CYLINDER:
-                        mesh = GenMeshCylinder(primitive.size.x, primitive.size.y, 16);
+                        mesh = SpawnMeshCylinder(primitive.size.x, primitive.size.y, 16);
                         break;
                     case TORUS:
-                        mesh = GenMeshTorus(primitive.size.x, primitive.size.y, 16, 32);
+                        mesh = SpawnMeshTorus(primitive.size.x, primitive.size.y, 16, 32);
+                        break;
+                    case CONE:
+                        mesh = SpawnMeshCone(primitive.size.x, primitive.size.y, 24);
                         break;
                     default:
                         return;
@@ -694,25 +705,8 @@ struct CSGNode {
         if (uploadedMesh || mesh.vertexCount == 0)
             return;
 
-        if (mesh.vaoId == 0) {
-            uint8_t* indices = mesh.colors;
-            mesh.colors = nullptr;
-
+        if (mesh.vaoId == 0)
             UploadMesh(&mesh, false);
-
-            rlEnableVertexArray(mesh.vaoId);
-
-            mesh.vboId[3] = rlLoadVertexBuffer(indices, mesh.vertexCount, false);
-
-            rlEnableVertexBuffer(mesh.vboId[3]);
-            rlSetVertexAttribute(3, 1, RL_UNSIGNED_BYTE, false, 0, 0);
-            rlEnableVertexAttribute(3);
-
-            rlDisableVertexBuffer();
-            rlDisableVertexArray();
-
-            mesh.colors = indices;
-        }
 
         model = LoadModelFromMesh(mesh);
         model.materials[0].shader = shader;
@@ -755,227 +749,4 @@ CSGNode* MakeOp(Op op, CSGNode* a, CSGNode* b) {
     n->left = a;
     n->right = b;
     return n;
-}
-void CustomTraceLog(int msgType, const char *text, va_list args) {} //force raylib into STAYING QUIET
-struct Chunk {
-    bool hasData = false;
-    uint8_t *voxel = nullptr;
-    void Allocate() {
-        this->voxel = (uint8_t*)MemAlloc(32*32*32*sizeof(uint8_t));
-        memset(voxel,0,32*32*32);
-    }
-    void Clear() {
-        if (voxel!=nullptr) memset(this->voxel,0,32*32*32);    
-    }
-};
-class App {
-    Camera camera;
-    public:
-    Shader shader;
-    bool viewRenderWires = false;
-    bool stopTime = false;
-    float t;
-    App(int width=1920, int height=1080) {
-        InitWindow(width,height,"a");
-        this->camera.position = {10,10,10};
-        this->camera.target = {0,0,0};
-        this->camera.up = {0,1,0};
-        this->camera.fovy = 90;
-        this->camera.projection = CAMERA_PERSPECTIVE;
-        DisableCursor();
-        SetTraceLogCallback(CustomTraceLog);
-        this->shader = LoadShader("mesh.vs", "mesh.fs");
-        
-    }
-    void Run() {
-        Primitive center = {};
-        center.shape = SPHERE;
-        center.position = {0,0,0};
-        center.size = {2,2,2};
-        center.color = BLUE;
-
-        Primitive ball = {};
-        ball.shape = SPHERE;
-        ball.size = {1.2f,1.2f,1.2f};
-        ball.color = RED;
-
-        Primitive box = {};
-        box.shape = BOX;
-        box.position = {0,0,0};
-        box.size = {3,3,3};
-        box.color = GREEN;
-
-        Primitive cylinder = {};
-        cylinder.shape = CYLINDER;
-        cylinder.position = {0,-2,0};
-        cylinder.size = {1,4,1};
-        cylinder.color = YELLOW;
-
-        Primitive torus = {};
-        torus.shape = TORUS;
-        torus.position = {0,0,0};
-        torus.size = {0.4f,2.0f,0.4f};
-        torus.color = PURPLE;
-
-        CSGNode* root[16];
-
-        for (int i = 0; i < 16; i++) {
-            root[i] = MakeOp(INTERSECTION, nullptr, nullptr);
-            root[i]->parentNode = true;
-        }
-        Image image = GenImageColor(GetScreenWidth(),GetScreenHeight(),WHITE);
-        Texture texture = LoadTextureFromImage(image);
-        int frame = 0;
-        while (!WindowShouldClose()) {
-            BeginDrawing();
-            ClearBackground(SKYBLUE);
-            UpdateCamera(&camera,CAMERA_FREE);
-            if (viewRenderWires) rlEnableWireMode();
-            BeginMode3D(camera);
-            if (!stopTime) {
-                t = (float)GetTime();
-            }
-            for (int i = 0; i < 16; i++) {
-                
-                root[i]->Clear();
-
-                float angle = t + i * PI * 0.5f;
-                float radius = 1.8f + sinf(t * 2.0f) * 0.4f;
-
-                ball.position = {
-                    cosf(angle) * radius,
-                    sinf(t * 2.0f + i * PI) * 0.8f,
-                    sinf(angle) * radius
-                };
-
-                cylinder.position = {
-                    cosf(angle) * 1.2f,
-                    -2.0f + sinf(t) * 0.5f,
-                    sinf(angle) * 1.2f
-                };
-
-                torus.position = {
-                    cosf(angle) * 0.8f,
-                    sinf(t * 1.5f) * 0.8f,
-                    sinf(angle) * 0.8f
-                };
-
-                Vector3 position = {16,16,16};
-
-                switch (i) {
-                    case 0:
-                    case 1:
-                    case 2:
-                    case 3:
-                        root[i]->op = INTERSECTION;
-                        root[i]->left = MakeLeaf(center);
-                        root[i]->right = MakeLeaf(ball);
-                        break;
-                    case 4:
-                        root[i]->op = DIFFERENCE;
-                        root[i]->left = MakeLeaf(center);
-                        root[i]->right = MakeLeaf(ball);
-                        position = {6,0,0};
-                        break;
-                    case 5:
-                        root[i]->op = UNION;
-                        root[i]->left = MakeLeaf(center);
-                        root[i]->right = MakeLeaf(ball);
-                        position = {-6,0,0};
-                        break;
-                    case 6:
-                        root[i]->op = DIFFERENCE;
-                        root[i]->left = MakeLeaf(box);
-                        root[i]->right = MakeLeaf(cylinder);
-                        position = {0,0,6};
-                        break;
-                    case 7:
-                        root[i]->op = INTERSECTION;
-                        root[i]->left = MakeLeaf(box);
-                        root[i]->right = MakeLeaf(ball);
-                        position = {0,0,-6};
-                        break;
-                    case 8:
-                        root[i]->op = UNION;
-                        root[i]->left = MakeLeaf(box);
-                        root[i]->right = MakeLeaf(cylinder);
-                        position = {6,0,6};
-                        break;
-                    case 9:
-                        root[i]->op = DIFFERENCE;
-                        root[i]->left = MakeLeaf(center);
-                        root[i]->right = MakeLeaf(cylinder);
-                        position = {-6,0,6};
-                        break;
-                    case 10:
-                        root[i]->op = INTERSECTION;
-                        root[i]->left = MakeLeaf(center);
-                        root[i]->right = MakeLeaf(cylinder);
-                        position = {6,0,-6};
-                        break;
-                    case 11:
-                        root[i]->op = UNION;
-                        root[i]->left = MakeLeaf(center);
-                        root[i]->right = MakeLeaf(torus);
-                        position = {-6,0,-6};
-                        break;
-                    case 12:
-                        root[i]->op = DIFFERENCE;
-                        root[i]->left = MakeLeaf(box);
-                        root[i]->right = MakeLeaf(torus);
-                        position = {12,0,0};
-                        break;
-                    case 13:
-                        root[i]->op = INTERSECTION;
-                        root[i]->left = MakeLeaf(center);
-                        root[i]->right = MakeLeaf(torus);
-                        position = {-12,0,0};
-                        break;
-                    case 14:
-                        root[i]->op = UNION;
-                        root[i]->left = MakeLeaf(torus);
-                        root[i]->right = MakeLeaf(ball);
-                        position = {0,0,12};
-                        break;
-                    case 15:
-                        root[i]->op = DIFFERENCE;
-                        root[i]->left = MakeLeaf(torus);
-                        root[i]->right = MakeLeaf(ball);
-                        position = {0,0,-12};
-                        break;
-                }
-                
-                root[i]->GenMesh(16,true);
-
-                root[i]->Upload(shader);
-                root[i]->RenderMesh(position);
-            }
-            if (viewRenderWires) rlDisableWireMode();
-            EndMode3D();
-            if (IsKeyPressed(KEY_F)) {
-                viewRenderWires = !viewRenderWires;
-                if (!viewRenderWires) {
-                    rlDisableWireMode();
-                }
-            }
-            
-            if (IsKeyPressed(KEY_G)) {
-                stopTime = !stopTime;
-            }
-            frame++;
-            DrawFPS(0,0);
-            EndDrawing();
-        }
-
-        for (int i = 0; i < 16; i++)
-            delete root[i];
-    }
-    ~App() {
-        CloseWindow();
-    }
-};
-int main() {
-    App *app = new App;
-
-    app->Run();
 }

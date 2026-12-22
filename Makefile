@@ -220,8 +220,7 @@ rwildcard=$(foreach d,$(wildcard $1*),$(call rwildcard,$d/,$2) $(filter $(subst 
 SRC_DIR = src
 OBJ_DIR = obj
 SRC = $(call rwildcard, *.c, *.h)
-OBJS ?= main.cpp
-
+OBJS = $(wildcard source/*.cpp)
 ifeq ($(PLATFORM),PLATFORM_ANDROID)
     MAKEFILE_PARAMS = -f Makefile.Android 
     export PROJECT_NAME
