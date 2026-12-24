@@ -21,185 +21,129 @@ class App {
         
     }
     void Run() {
+        TIMER_START(world_gen);
+        constexpr int worldSize = 12;
+        constexpr int count = worldSize * worldSize;
+        constexpr float spacing = 3.0f;
 
-        CSGNode* root[16];
+        CSGNode* root[count];
 
-        for (int i = 0; i < 16; i++) {
-            root[i] = MakeOp(INTERSECTION, nullptr, nullptr);
-            root[i]->parentNode = true;
+        camera.position = {22,18,22};
+        camera.target = {0,2,0};
+
+        SetRandomSeed(12345);
+        int counted = 0;
+
+        for (int z = 0; z < worldSize; z++) {
+            for (int x = 0; x < worldSize; x++) {
+                
+                float wx = (x - 5.5f) * spacing;
+                float wz = (z - 5.5f) * spacing;
+
+                float valley = fabsf(wx + sinf(wz * 0.2f) * 4.0f);
+                float mountain = fminf(1.0f, fmaxf(0.0f, (valley - 3.0f) / 10.0f));
+
+                mountain = mountain * mountain * (3.0f - 2.0f * mountain);
+                
+                float noise =
+                    sinf(wx * 0.31f + wz * 0.17f) * 0.5f +
+                    cosf(wz * 0.43f - wx * 0.21f) * 0.3f +
+                    sinf(wx * 0.81f + wz * 0.72f) * 0.2f;
+
+                float height = 0.3f + mountain * (14.0f + noise * 6.0f);
+                float radius = 2.5f + mountain * (3.5f + noise * 1.5f);
+                Primitive field = {};
+                field.shape = BOX;
+                field.position = {0,-1,0};
+                field.size = {spacing,2,spacing};
+
+                field.color = {
+                    (unsigned char)GetRandomValue(65,90),
+                    (unsigned char)GetRandomValue(135,165),
+                    (unsigned char)GetRandomValue(35,60),
+                    255
+                };
+
+                Primitive hill = {};
+                hill.shape = CONE;
+                hill.size = {radius,radius,radius};
+                bool letItHappen = false;
+                if (height > 3.5f) {
+                    Primitive base = {};
+                    base.shape = SPHERE;
+                    base.size = {radius,radius,radius};
+                    base.position = {0,0,0};
+                    base.color = GRAY;
+
+                    Primitive peak = {};
+                    peak.position = {0,radius * 0.5f,0};
+
+                    if (height > 6.0f) {
+                        peak.shape = CONE;
+                        peak.size = {
+                            radius * 0.85f,
+                            height - radius * 0.5f,
+                            radius * 0.85f
+                        };
+                        peak.color = WHITE;
+                    }
+                    else {
+                        peak.shape = SPHERE;
+                        peak.size = {
+                            radius * 0.75f,
+                            radius * 0.75f,
+                            radius * 0.75f
+                        };
+                        peak.color = GRAY;
+                    }
+
+                    root[counted] = MakeOp(UNION, MakeLeaf(base), MakeLeaf(peak));
+                }
+                else {
+                    Primitive surface = {};
+                    surface.shape = BOX;
+                    surface.position = {0,0,0};
+                    surface.size = {spacing,0.5f,spacing};
+                    surface.color = field.color;
+
+                    root[counted] = MakeOp(UNION, MakeLeaf(field), MakeLeaf(surface));
+                }
+
+                root[counted]->parentNode = true;
+                root[counted]->position = {wx,0,wz};
+
+                root[counted]->GenMesh(8,true);
+                root[counted]->Upload(shader);
+                counted++;
+
+            }
         }
+        TIMER_END(world_gen);
         while (!WindowShouldClose()) {
             BeginDrawing();
             ClearBackground(SKYBLUE);
+
             UpdateCamera(&camera,CAMERA_FREE);
+
             if (viewRenderWires) rlEnableWireMode();
+
             BeginMode3D(camera);
-            if (!stopTime) {
-                t = (float)GetTime();
-                for (int i = 0; i < 16; i++) {
-                    root[i]->Clear();
-                }
-            }
-            
-            if (!stopTime) {
-                for (int i = 0; i < 16; i++) {
-                            
-                    Primitive center = {};
-                    center.shape = SPHERE;
-                    center.position = {0,0,0};
-                    center.size = {2,2,2};
-                    center.color = BLUE;
 
-                    Primitive ball = {};
-                    ball.shape = SPHERE;
-                    ball.size = {1.2f,1.2f,1.2f};
-                    ball.color = RED;
-
-                    Primitive box = {};
-                    box.shape = BOX;
-                    box.position = {0,0,0};
-                    box.size = {3,3,3};
-                    box.color = GREEN;
-
-                    Primitive cylinder = {};
-                    cylinder.shape = CYLINDER;
-                    cylinder.position = {0,-2,0};
-                    cylinder.size = {1,4,1};
-                    cylinder.color = YELLOW;
-
-                    Primitive torus = {};
-                    torus.shape = TORUS;
-                    torus.position = {0,0,0};
-                    torus.size = {0.4f,2.0f,0.4f};
-                    torus.color = PURPLE;
-                    float angle = t + i * PI * 0.5f;
-                    float radius = 1.8f + sinf(t * 2.0f) * 0.4f;
-
-                    ball.position = {
-                        cosf(angle) * radius,
-                        sinf(t * 2.0f + i * PI) * 0.8f,
-                        sinf(angle) * radius
-                    };
-
-                    cylinder.position = {
-                        cosf(angle) * 1.2f,
-                        -2.0f + sinf(t) * 0.5f,
-                        sinf(angle) * 1.2f
-                    };
-
-                    torus.position = {
-                        cosf(angle) * 0.8f,
-                        sinf(t * 1.5f) * 0.8f,
-                        sinf(angle) * 0.8f
-                    };
-
-                    switch (i) {
-                        case 0:
-                        case 1:
-                        case 2:
-                        case 3:
-                            root[i]->op = INTERSECTION;
-                            root[i]->left = MakeLeaf(center);
-                            root[i]->right = MakeLeaf(ball);
-                            break;
-                        case 4:
-                            root[i]->op = DIFFERENCE;
-                            root[i]->left = MakeLeaf(center);
-                            root[i]->right = MakeLeaf(ball);
-                            root[i]->position = {6,0,0};
-                            break;
-                        case 5:
-                            root[i]->op = UNION;
-                            root[i]->left = MakeLeaf(center);
-                            root[i]->right = MakeLeaf(ball);
-                            root[i]->position = {-6,0,0};
-                            break;
-                        case 6:
-                            root[i]->op = DIFFERENCE;
-                            root[i]->left = MakeLeaf(box);
-                            root[i]->right = MakeLeaf(cylinder);
-                            root[i]->position = {0,0,6};
-                            break;
-                        case 7:
-                            root[i]->op = INTERSECTION;
-                            root[i]->left = MakeLeaf(box);
-                            root[i]->right = MakeLeaf(ball);
-                            root[i]->position = {0,0,-6};
-                            break;
-                        case 8:
-                            root[i]->op = UNION;
-                            root[i]->left = MakeLeaf(box);
-                            root[i]->right = MakeLeaf(cylinder);
-                            root[i]->position = {6,0,6};
-                            break;
-                        case 9:
-                            root[i]->op = DIFFERENCE;
-                            root[i]->left = MakeLeaf(center);
-                            root[i]->right = MakeLeaf(cylinder);
-                            root[i]->position = {-6,0,6};
-                            break;
-                        case 10:
-                            root[i]->op = INTERSECTION;
-                            root[i]->left = MakeLeaf(center);
-                            root[i]->right = MakeLeaf(cylinder);
-                            root[i]->position = {6,0,-6};
-                            break;
-                        case 11:
-                            root[i]->op = UNION;
-                            root[i]->left = MakeLeaf(center);
-                            root[i]->right = MakeLeaf(torus);
-                            root[i]->position = {-6,0,-6};
-                            break;
-                        case 12:
-                            root[i]->op = DIFFERENCE;
-                            root[i]->left = MakeLeaf(box);
-                            root[i]->right = MakeLeaf(torus);
-                            root[i]->position = {12,0,0};
-                            break;
-                        case 13:
-                            root[i]->op = INTERSECTION;
-                            root[i]->left = MakeLeaf(center);
-                            root[i]->right = MakeLeaf(torus);
-                            root[i]->position = {-12,0,0};
-                            break;
-                        case 14:
-                            root[i]->op = UNION;
-                            root[i]->left = MakeLeaf(torus);
-                            root[i]->right = MakeLeaf(ball);
-                            root[i]->position = {0,0,12};
-                            break;
-                        case 15:
-                            root[i]->op = DIFFERENCE;
-                            root[i]->left = MakeLeaf(torus);
-                            root[i]->right = MakeLeaf(ball);
-                            root[i]->position = {0,0,-12};
-                            break;
-                    }
-                    root[i]->GenMesh(16,true);
-                }
-            }
-            for (int i = 0; i < 16; i++) {
-                if (!stopTime) root[i]->Upload(shader);
+            for (int i = 0; i < counted; i++) {
                 root[i]->RenderMesh(root[i]->position);
-                
             }
+
             if (viewRenderWires) rlDisableWireMode();
             EndMode3D();
-            if (IsKeyPressed(KEY_F)) {
+
+            if (IsKeyPressed(KEY_F))
                 viewRenderWires = !viewRenderWires;
-                if (!viewRenderWires) {
-                    rlDisableWireMode();
-                }
-            }
-            
-            if (IsKeyPressed(KEY_G)) {
-                stopTime = !stopTime;
-            }
+
             DrawFPS(0,0);
             EndDrawing();
         }
 
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < count; i++)
             delete root[i];
     }
     ~App() {

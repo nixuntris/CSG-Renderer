@@ -35,27 +35,23 @@ inline Mesh SpawnMeshCube(float width, float height, float length)
         -width/2, height/2, -length/2
     };
 
-    mesh.vertices = (float *)RL_MALLOC(24*3*sizeof(float));
-    memcpy(mesh.vertices, vertices, 24*3*sizeof(float));
+    mesh.vertices = (float *)RL_MALLOC(36*3*sizeof(float));
 
-    mesh.indices = (unsigned short *)RL_MALLOC(36*sizeof(unsigned short));
+    int indices[6] = {0,1,2,0,2,3};
 
-    int k = 0;
-
-    for (int i = 0; i < 36; i += 6)
-    {
-        mesh.indices[i] = 4*k;
-        mesh.indices[i + 1] = 4*k + 1;
-        mesh.indices[i + 2] = 4*k + 2;
-        mesh.indices[i + 3] = 4*k;
-        mesh.indices[i + 4] = 4*k + 2;
-        mesh.indices[i + 5] = 4*k + 3;
-
-        k++;
+    for (int i = 0; i < 6; i++) {
+        for (int j = 0; j < 6; j++) {
+            memcpy(
+                mesh.vertices + (i*6+j)*3,
+                vertices + (i*4+indices[j])*3,
+                3*sizeof(float)
+            );
+        }
     }
 
-    mesh.vertexCount = 24;
+    mesh.vertexCount = 36;
     mesh.triangleCount = 12;
+    mesh.indices = nullptr;
 
     return mesh;
 }

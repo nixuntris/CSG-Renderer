@@ -12,8 +12,9 @@
 #include <cstdio>
 #include <intrin.h>
 #include "CustomModels.hpp"
+
 #define TIMER_START(name) auto name = std::chrono::steady_clock::now()
-const bool outputTimers = false;
+const bool outputTimers = true;
 #define TIMER_END(name) if (outputTimers) printf(#name ": %.3f ms\n", \
     std::chrono::duration<double, std::milli>( \
     std::chrono::steady_clock::now() - name).count())
@@ -109,8 +110,12 @@ struct CSGNode {
     uint8_t *childVoxelsB = nullptr;
     BoundingBox boxA; 
     BoundingBox boxB;
+    
+    //occupancy masks
+
     uint64_t *occupancyA;
     uint64_t *occupancyB;
+    
     int widthB;
     int heightB;
     int depthB;
@@ -133,8 +138,6 @@ struct CSGNode {
     }
     void PrecomputeMeshData(const Mesh& a, const Mesh& b, float res = 16.0f) {
 
-        printf("Precompute\n");
-        TIMER_START(precompute);
         auto FloodFill = [&](uint64_t* occupancy, uint8_t* voxels, uint8_t value, int width, int height, int depth) {
 
             int size = width * height * depth;
@@ -198,6 +201,7 @@ struct CSGNode {
         alreadyMeshed = true;
         memset(childVoxelsA,0,widthA*heightA*depthA);
         memset(childVoxelsB,0,widthB*heightB*depthB);
+
         memset(occupancyA,0,(widthA*heightA*depthA+63)/64*sizeof(uint64_t));
         memset(occupancyB,0,(widthB*heightB*depthB+63)/64*sizeof(uint64_t));
         recompute = false;
@@ -254,7 +258,6 @@ struct CSGNode {
 
         FloodFill(occupancyA,childVoxelsA, 1, widthA, heightA, depthA);
         FloodFill(occupancyB,childVoxelsB, 2, widthB, heightB, depthB);
-        TIMER_END(precompute);
     }
     inline int FaceCull(uint8_t*faceChecks, int voxelCount, uint8_t compareValue) {
         
@@ -296,7 +299,7 @@ struct CSGNode {
                     int idx = INDEX(x,y,z,width,height,depth);
                     int value = voxels[idx];
                     if (voxels[idx]!=compareValue) continue;
-
+                    
                     if (value == 0) continue;
                     for (int f = 0; f < 6; f++) {
                         if (faceChecks[voxelCounter] & (1u<<f)) {
@@ -396,8 +399,6 @@ struct CSGNode {
                 }
             }
         }
-        TIMER_START(mesh_differential);
-
 
         Mesh out{};
 
@@ -419,13 +420,11 @@ struct CSGNode {
 
             MemFree(faceChecks);
 
-            TIMER_END(mesh_differential);
 
         }
         return out;
     }
     Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b, bool generateMeshData=false, float res=16.0f) {
-        TIMER_START(generate_voxelized_csg);
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
 
@@ -452,33 +451,58 @@ struct CSGNode {
             PrecomputeMeshData(a,b,res);
         }
         recompute = false;
+        
         int dxA = (int)round((boxA.min.x - minX) * res);
         int dyA = (int)round((boxA.min.y - minY) * res);
         int dzA = (int)round((boxA.min.z - minZ) * res);
 
         int dxB = (int)round((boxB.min.x - minX) * res);
         int dyB = (int)round((boxB.min.y - minY) * res);
-        int dzB = (int)round((boxB.min.z - minZ) * res);
-        for (int z = 0; z < depthA && z + dzA < depth; z++) {
-            for (int y = 0; y < heightA && y + dyA < height; y++) {
-                memcpy(voxels + INDEX(dxA,y+dyA,z+dzA,width,height,depth),childVoxelsA + INDEX(0,y,z,widthA,heightA,depthA),std::min(widthA,width-dxA));
+        int dzB = (int)round((boxB.min.z - minZ) * res);int startX = std::max(dxA, dxB);
+        int startY = std::max(dyA, dyB);
+        int startZ = std::max(dzA, dzB);
+
+        int endX = std::min(width,  std::min(dxA + widthA, dxB + widthB));
+        int endY = std::min(height, std::min(dyA + heightA, dyB + heightB));
+        int endZ = std::min(depth,  std::min(dzA + depthA, dzB + depthB));
+
+        int wordsA = (widthA*heightA*depthA+63)/64;
+        int wordsB = (widthB*heightB*depthB+63)/64;
+
+        int voxelCount = 0;
+
+        for (int z = startZ; z < endZ; z++) {
+            for (int y = startY; y < endY; y++) {
+                for (int x = startX; x < endX; x += 64) {
+                    int idA = INDEX(x-dxA,y-dyA,z-dzA,widthA,heightA,depthA);
+                    int idB = INDEX(x-dxB,y-dyB,z-dzB,widthB,heightB,depthB);
+
+                    uint64_t mask = ReadBits(occupancyA,idA,wordsA)
+                                & ReadBits(occupancyB,idB,wordsB);
+
+                    int remaining = endX - x;
+
+                    if (remaining < 64)
+                        mask &= (1ULL << remaining) - 1;
+
+                    voxelCount += __popcnt64(mask);
+
+                    int idx = INDEX(x,y,z,width,height,depth);
+
+                    while (mask) {
+                        unsigned long bit;
+                        _BitScanForward64(&bit, mask);
+
+                        voxels[idx + bit] = 3;
+
+                        mask &= mask - 1;
+                    }
+                }
             }
         }
-
-        for (int z = 0; z < depthB && z + dzB < depth; z++) {
-            for (int y = 0; y < heightB && y + dyB < height; y++) {
-                uint8_t *dst = voxels + INDEX(dxB,y+dyB,z+dzB,width,height,depth);
-                uint8_t *src = childVoxelsB + INDEX(0,y,z,widthB,heightB,depthB);
-
-                for (int x = 0; x < std::min(widthB,width-dxB); x++) dst[x] |= src[x];
-            }
-        }  
-        
-        TIMER_END(generate_voxelized_csg);
         Mesh out{};
         if (generateMeshData) {
 
-            TIMER_START(mesh_differential);
             int voxelCount = 0;
             for (int z = 0; z < width*depth*height; z++) {
                 voxelCount+=(voxels[z]==1);
@@ -493,12 +517,10 @@ struct CSGNode {
                 return out;
             }
             MemFree(faceChecks);
-            TIMER_END(mesh_differential);
         }
         return out;
     }
     Mesh MergeMeshes(const Mesh& a, const Mesh& b, bool generateMeshData=false, float res = 16.0f) { //can't use the abstracted parts since it has very different face culling logic
-        TIMER_START(begin_the_merge);
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
 
@@ -540,10 +562,8 @@ struct CSGNode {
                 for (int x = 0; x < std::min(widthB,width-dxB); x++) dst[x] |= src[x];
             }
         }  
-        TIMER_END(begin_the_merge);
         Mesh out{};
         if (generateMeshData) {
-            TIMER_START(mesh_merge);
             int voxelCount = 0;
             for (int z = 0; z < width*depth*height; z++) {
                 voxelCount+=(voxels[z]!=0);
@@ -621,7 +641,6 @@ struct CSGNode {
                 }
             }
             MemFree(faceChecks);
-            TIMER_END(mesh_merge);
         }
 
         return out;
