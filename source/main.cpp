@@ -1,5 +1,6 @@
 #include "CSGNode.hpp"
-#include <thread>
+#include "Chunk.hpp"
+#include <vector>
 void CustomTraceLog(int msgType, const char *text, va_list args) {} //force raylib into STAYING QUIET
 class App {
     Camera camera;
@@ -8,6 +9,7 @@ class App {
     bool viewRenderWires = false;
     bool stopTime = false;
     float t;
+    World world;
     App(int width=1920, int height=1080) {
         InitWindow(width,height,"a");
         this->camera.position = {10,10,10};
@@ -18,7 +20,7 @@ class App {
         DisableCursor();
         SetTraceLogCallback(CustomTraceLog);
         this->shader = LoadShader("mesh.vs","mesh.fs");
-        
+        world.Init();
     }
     void Run() {
         TIMER_START(world_gen);
@@ -67,7 +69,6 @@ class App {
                 Primitive hill = {};
                 hill.shape = CONE;
                 hill.size = {radius,radius,radius};
-                bool letItHappen = false;
                 if (height > 3.5f) {
                     Primitive base = {};
                     base.shape = SPHERE;
@@ -112,11 +113,31 @@ class App {
                 root[counted]->parentNode = true;
                 root[counted]->position = {wx,0,wz};
 
-                root[counted]->GenMesh(8,true);
-                root[counted]->Upload(shader);
                 counted++;
 
             }
+        }
+        for (int i = 0; i < counted; i++) {
+            root[i]->GenMesh(&world,8,false);
+        }
+        for (int i = 0; i < counted; i++) {
+            root[i]->Upload(shader);
+        }
+        std::vector<Vector3> chunksWithMesh;
+        for (int x = 0; x < mwx; x++) {
+            for (int y = 0; y < mwy; y++) {
+                for (int z = 0; z < mwz; z++) {
+                    if (world.chunks[x][y][z].hasAllocatedData) {
+                        //must mesh
+                        chunksWithMesh.push_back({(float)x,(float)y,(float)z});
+                        world.chunks[x][y][z].GenMesh();
+                    }
+                }
+            }
+        }
+        
+        for (auto t : chunksWithMesh) {
+            world.chunks[(int)t.x][(int)t.y][(int)t.z].Upload(shader);    
         }
         TIMER_END(world_gen);
         while (!WindowShouldClose()) {
@@ -126,11 +147,17 @@ class App {
             UpdateCamera(&camera,CAMERA_FREE);
 
             if (viewRenderWires) rlEnableWireMode();
-
             BeginMode3D(camera);
+                
+            for (auto t : chunksWithMesh) {
+                            
+                Vector3 position = {
+                    (t.x - mwx*0.5f)*4.0f,
+                    (t.y - mwy*0.5f)*4.0f,
+                    (t.z - mwz*0.5f)*4.0f
+                };
 
-            for (int i = 0; i < counted; i++) {
-                root[i]->RenderMesh(root[i]->position);
+                DrawModel(world.chunks[(int)t.x][(int)t.y][(int)t.z].model, position, 1.0f, WHITE);
             }
 
             if (viewRenderWires) rlDisableWireMode();

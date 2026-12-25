@@ -12,13 +12,13 @@
 #include <cstdio>
 #include <intrin.h>
 #include "CustomModels.hpp"
+#include "Chunk.hpp"
 
 #define TIMER_START(name) auto name = std::chrono::steady_clock::now()
 const bool outputTimers = true;
 #define TIMER_END(name) if (outputTimers) printf(#name ": %.3f ms\n", \
     std::chrono::duration<double, std::milli>( \
     std::chrono::steady_clock::now() - name).count())
-const Color colors[10] = {GRAY,BROWN,GREEN,RED,BLUE,YELLOW,DARKGREEN,BROWN};
 #define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
 enum PRIMITIVE_TYPE {
     SPHERE = 0,
@@ -32,26 +32,6 @@ enum PRIMITIVE_TYPE {
     POLYGON = 8
 };
 
-const int corners[8][3] = {
-    {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
-    {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
-};
-const int faces[6][3] = {
-    {1,2,5}, // +X
-    {0,4,3}, // -X
-    {3,7,2}, // +Y
-    {0,1,4}, // -Y
-    {4,5,7}, // +Z
-    {0,3,1}  // -Z
-};
-const int directions[6][3] = {
-    {0,0,-1},
-    {0,0,1},
-    {-1,0,0}, 
-    {1,0,0},
-    {0,-1,0}, 
-    {0,1,0}
-};
 #define PushBit(ID) do { \
     int idx = (ID); \
     uint64_t bit = 1ULL << (idx & 63); \
@@ -324,7 +304,7 @@ struct CSGNode {
             }
         }
     }
-    Mesh IntersectMeshes(const Mesh& a, const Mesh& b, bool generateMeshData=false,float res = 16.0f) {
+    Mesh IntersectMeshes(const Mesh& a, const Mesh& b, World *world, bool generateMeshData=false,float res = 16.0f) {
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
         
@@ -424,7 +404,7 @@ struct CSGNode {
         }
         return out;
     }
-    Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b, bool generateMeshData=false, float res=16.0f) {
+    Mesh DifferenceOfMeshes(const Mesh& a, const Mesh& b, World *world, bool generateMeshData=false, float res=16.0f) {
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
 
@@ -520,7 +500,7 @@ struct CSGNode {
         }
         return out;
     }
-    Mesh MergeMeshes(const Mesh& a, const Mesh& b, bool generateMeshData=false, float res = 16.0f) { //can't use the abstracted parts since it has very different face culling logic
+    Mesh MergeMeshes(const Mesh& a, const Mesh& b, World *world, bool generateMeshData=false, float res = 16.0f) { //can't use the abstracted parts since it has very different face culling logic
         boxA = GetBoundingBoxOfMesh(a); 
         boxB = GetBoundingBoxOfMesh(b); 
 
@@ -563,7 +543,34 @@ struct CSGNode {
             }
         }  
         Mesh out{};
-        if (generateMeshData) {
+       if (parentNode && world) {
+           int ox = round((position.x + minX) * res) + mwx*16;
+           int oy = round((position.y + minY) * res) + mwy*16;
+           int oz = round((position.z + minZ) * res) + mwz*16;
+           auto GetColorIndex = [](unsigned char* c) -> uint8_t {
+                for (int i = 0; i < 16; i++) {
+                    if (colors[i].r == c[0] &&
+                        colors[i].g == c[1] &&
+                        colors[i].b == c[2])
+                        return i+1;
+                }
+                return 3;
+            };
+
+            uint8_t colorA = GetColorIndex(a.colors);
+            uint8_t colorB = GetColorIndex(b.colors);
+            for (int z = 0; z < depth; z++) {
+                for (int y = 0; y < height; y++) {
+                   for (int x = 0; x < width; x++) {
+                        int idx = INDEX(x,y,z,width,height,depth);
+
+                        if (!voxels[idx]) continue;
+                        world->SetVoxel(ox+x,oy+y,oz+z,voxels[idx] == 1 ? colorA : colorB);
+                    }
+                }
+            }
+       }
+        if (generateMeshData && parentNode) {
             int voxelCount = 0;
             for (int z = 0; z < width*depth*height; z++) {
                 voxelCount+=(voxels[z]!=0);
@@ -645,7 +652,7 @@ struct CSGNode {
 
         return out;
     }
-    void GenMesh(float res=16.0f, bool generateMeshData=false) {
+    void GenMesh(World*world, float res=16.0f, bool generateMeshData=false) {
         if (isLeaf) {
             if (!alreadyGeneratedPrimitiveMesh) {
                 alreadyGeneratedPrimitiveMesh = true;
@@ -702,18 +709,18 @@ struct CSGNode {
             }
 
         }
-        if (left)  left->GenMesh(res,generateMeshData);
-        if (right) right->GenMesh(res,generateMeshData);
+        if (left)  left->GenMesh(world,res,generateMeshData);
+        if (right) right->GenMesh(world,res,generateMeshData);
         if (left && right) {
             switch (op) {
                 case UNION:
-                    mesh = MergeMeshes(left->mesh, right->mesh,generateMeshData,res);
+                    mesh = MergeMeshes(left->mesh, right->mesh,world,generateMeshData,res);
                     break;
                 case DIFFERENCE:
-                    mesh = DifferenceOfMeshes(left->mesh, right->mesh,generateMeshData,res);
+                    mesh = DifferenceOfMeshes(left->mesh, right->mesh,world,generateMeshData,res);
                     break;
                 case INTERSECTION:
-                    mesh = IntersectMeshes(left->mesh, right->mesh,generateMeshData,res);
+                    mesh = IntersectMeshes(left->mesh, right->mesh,world,generateMeshData,res);
                     break;
             }
         }
