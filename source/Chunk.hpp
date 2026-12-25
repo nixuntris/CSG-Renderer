@@ -1,6 +1,7 @@
 #pragma once
 #include <cinttypes>
-
+#include <map>
+#include "CustomModels.hpp"
 const int mwx = 100;
 const int mwy = 32;
 const int mwz = 100;
@@ -43,16 +44,51 @@ const Color colors[256] = {
     PURPLE,
     SKYBLUE
 };
+enum PRIMITIVE_TYPE {
+    SPHERE = 0,
+    BOX = 1,
+    CYLINDER = 2,
+    CONE = 3,
+    PLANE = 4,
+    TORUS = 5,
+    CAPSULE = 6,
+    ELLIPSOID = 7,
+    POLYGON = 8
+};
+
+struct PrimitiveKey {
+    PRIMITIVE_TYPE shape;
+    Vector3 size;
+    float resolution;
+
+    bool operator<(const PrimitiveKey& other) const {
+        return std::tie(shape, size.x, size.y, size.z, resolution) <
+               std::tie(other.shape, other.size.x, other.size.y, other.size.z, other.resolution);
+    }
+};
+
+struct CachedPrimitiveData {
+    bool exists = false;
+};
 class Chunk {
     public:
     uint8_t *voxels; //each chunk is 32^3
     bool hasAllocatedData;
     Mesh mesh;
     Model model;
+    uint8_t filledOut = 0;
+    uint32_t occupancyMaskLeft; // X-
+    uint32_t occupancyMaskRight; // X+
+    uint32_t occupancyMaskBottom; // Y-
+    uint32_t occupancyMaskTop; // Y+
+    uint32_t occupancyMaskBack; // Z-
+    uint32_t occupancyMaskFront; // Z+
+    
     void Allocate() {
         if (hasAllocatedData) return;
         voxels = (uint8_t*)MemAlloc(32*32*32);
         memset(voxels,0,32*32*32);
+        
         hasAllocatedData = true;
     }
     void Deallocate() {
@@ -60,7 +96,7 @@ class Chunk {
         hasAllocatedData = false;
         free(voxels);
     }
-    inline int FaceCull(uint8_t* faceChecks) {
+    inline int FaceCull(uint8_t* faceChecks, uint32_t left, uint32_t right, uint32_t bottom, uint32_t top, uint32_t back, uint32_t front) {
         int faceCount = 0;
 
         for (int z = 0; z < 32; z++) {
@@ -74,12 +110,12 @@ class Chunk {
                     }
 
                     uint8_t mask =
-                        ((x == 31 || voxels[idx+1]    == 0) << 0) |
-                        ((x == 0  || voxels[idx-1]    == 0) << 1) |
-                        ((y == 31 || voxels[idx+32]   == 0) << 2) |
-                        ((y == 0  || voxels[idx-32]   == 0) << 3) |
-                        ((z == 31 || voxels[idx+1024] == 0) << 4) |
-                        ((z == 0  || voxels[idx-1024] == 0) << 5);
+                        ((x == 31 ? !(right  & (1u << z)) : voxels[idx+1]    == 0) << 0) |
+                        ((x == 0  ? !(left   & (1u << z)) : voxels[idx-1]    == 0) << 1) |
+                        ((y == 31 ? !(top    & (1u << z)) : voxels[idx+32]   == 0) << 2) |
+                        ((y == 0  ? !(bottom & (1u << z)) : voxels[idx-32]   == 0) << 3) |
+                        ((z == 31 ? !(front  & (1u << y)) : voxels[idx+1024] == 0) << 4) |
+                        ((z == 0  ? !(back   & (1u << y)) : voxels[idx-1024] == 0) << 5);
 
                     faceChecks[idx] = mask;
                     faceCount += __popcnt(mask);
@@ -89,7 +125,6 @@ class Chunk {
 
         return faceCount;
     }
-
     inline void SpawnFaces(uint8_t* faceChecks, int faceCount, float res=8.0f) {
         Mesh out{};
         if (faceCount == 0) return;
@@ -136,12 +171,10 @@ class Chunk {
         this->mesh = out;
     }
     
-    void GenMesh(float res=8.0f) {
+    void GenMesh(uint32_t left, uint32_t right, uint32_t bottom, uint32_t top, uint32_t back, uint32_t front, float res=8.0f) {
         if (!hasAllocatedData) return;
-
         uint8_t faceChecks[32*32*32];
-
-        int faceCount = FaceCull(faceChecks);
+        int faceCount = FaceCull(faceChecks, left, right, bottom, top, back, front);
         SpawnFaces(faceChecks,faceCount,res);
     }
     void Upload(Shader shader) {
@@ -151,10 +184,74 @@ class Chunk {
         model = LoadModelFromMesh(mesh);
         model.materials[0].shader = shader;
     }
+    void CheckFillOut() {
+        filledOut = 0;
+
+        occupancyMaskLeft = 0;
+        occupancyMaskRight = 0;
+        occupancyMaskBottom = 0;
+        occupancyMaskTop = 0;
+        occupancyMaskBack = 0;
+        occupancyMaskFront = 0;
+
+        if (!hasAllocatedData) return;
+
+        uint8_t firstvoxel = voxels[0];
+        bool uniform = true;
+
+        for (int i = 1; i < 32*32*32; i++) {
+            if (voxels[i] != firstvoxel) {
+                uniform = false;
+                break;
+            }
+        }
+
+        if (uniform) {
+            filledOut = firstvoxel;
+
+            if (filledOut != 0) {
+                occupancyMaskLeft = UINT32_MAX;
+                occupancyMaskRight = UINT32_MAX;
+                occupancyMaskBottom = UINT32_MAX;
+                occupancyMaskTop = UINT32_MAX;
+                occupancyMaskBack = UINT32_MAX;
+                occupancyMaskFront = UINT32_MAX;
+            }
+
+            return;
+        }
+
+        for (int i = 0; i < 32; i++) {
+            bool left = true;
+            bool right = true;
+            bool bottom = true;
+            bool top = true;
+            bool back = true;
+            bool front = true;
+
+            for (int j = 0; j < 32; j++) {
+                left   &= voxels[0  + j*32 + i*1024] != 0;
+                right  &= voxels[31 + j*32 + i*1024] != 0;
+                bottom &= voxels[j + 0*32  + i*1024] != 0;
+                top    &= voxels[j + 31*32 + i*1024] != 0;
+                back   &= voxels[j + i*32 + 0*1024]  != 0;
+                front  &= voxels[j + i*32 + 31*1024] != 0;
+            }
+
+            occupancyMaskLeft   |= uint32_t(left)   << i;
+            occupancyMaskRight  |= uint32_t(right)  << i;
+            occupancyMaskBottom |= uint32_t(bottom) << i;
+            occupancyMaskTop    |= uint32_t(top)    << i;
+            occupancyMaskBack   |= uint32_t(back)   << i;
+            occupancyMaskFront  |= uint32_t(front)  << i;
+        }
+    }
 };
+
 
 class World {
     public:
+    std::map<PrimitiveKey, CachedPrimitiveData> cachedPrimitives;
     Chunk chunks[mwx][mwy][mwz];
     void Init() {
         for (int x = 0; x < mwx; x++) {
@@ -165,13 +262,22 @@ class World {
             }
         }
     }
-    inline void SetVoxel(int x, int y, int z, uint8_t value) {
+    inline void SetVoxel(int x, int y, int z, uint8_t value) { //these are actually quite slow, because they are called like thousands of times, idk any better solution so the compiler hard codes them?
         if (x >= mwx*32 || y >= mwy*32 || z >= mwz*32 || x<0 || y<0 || z<0) return;
         Chunk& chunk = chunks[x >> 5][y >> 5][z >> 5];
 
         chunk.Allocate();
 
         chunk.voxels[(x & 31) + ((y & 31) << 5) + ((z & 31) << 10)] = value;
+    }
+    inline uint8_t GetVoxel(int x, int y, int z) {
+        if (x >= mwx*32 || y >= mwy*32 || z >= mwz*32 || x < 0 || y < 0 || z < 0) return 0;
+
+        Chunk& chunk = chunks[x >> 5][y >> 5][z >> 5];
+
+        if (!chunk.hasAllocatedData) return 0;
+
+        return chunk.voxels[(x & 31) + ((y & 31) << 5) + ((z & 31) << 10)];
     }
 
 };

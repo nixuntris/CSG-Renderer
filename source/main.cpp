@@ -19,12 +19,12 @@ class App {
         this->camera.projection = CAMERA_PERSPECTIVE;
         DisableCursor();
         SetTraceLogCallback(CustomTraceLog);
-        this->shader = LoadShader("mesh.vs","mesh.fs");
+        this->shader = LoadShader("shaders/mesh.vs","shaders/mesh.fs");
         world.Init();
     }
     void Run() {
         TIMER_START(world_gen);
-        constexpr int worldSize = 12;
+        constexpr int worldSize = 24;
         constexpr int count = worldSize * worldSize;
         constexpr float spacing = 3.0f;
 
@@ -117,29 +117,149 @@ class App {
 
             }
         }
+        TIMER_END(world_gen);
+        TIMER_START(blit_csg_into_world);
         for (int i = 0; i < counted; i++) {
             root[i]->GenMesh(&world,8,false);
         }
-        for (int i = 0; i < counted; i++) {
-            root[i]->Upload(shader);
-        }
+        TIMER_END(blit_csg_into_world);
+        TIMER_START(erosion);
+
+            constexpr int size = 448;
+            constexpr int iterations = 64;
+            constexpr int talus = 2;
+
+            int offsetX = mwx*16 - size/2;
+            int offsetZ = mwz*16 - size/2;
+
+            std::vector<int> heightMap(size*size,-1);
+
+            for (int z = 0; z < size; z++) {
+                for (int x = 0; x < size; x++) {
+                    for (int y = mwy*32-1; y >= 0; y--) {
+                        if (world.GetVoxel(x+offsetX,y,z+offsetZ)) {
+                            heightMap[x+z*size] = y;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            const int dx[8] = {1,-1,0,0,1,-1,1,-1};
+            const int dz[8] = {0,0,1,-1,1,1,-1,-1};
+
+            for (int iteration = 0; iteration < iterations; iteration++) {
+                bool changed = false;
+
+                for (int iz = 1; iz < size-1; iz++) {
+                    for (int ix = 1; ix < size-1; ix++) {
+                        int x = (iteration & 1) ? size-1-ix : ix;
+                        int z = (iteration & 2) ? size-1-iz : iz;
+
+                        int idx = x + z*size;
+                        int height = heightMap[idx];
+
+                        if (height <= 0) continue;
+
+                        int lowest = height;
+                        int targetX = x;
+                        int targetZ = z;
+
+                        for (int j = 0; j < 8; j++) {
+                            int i = (j + iteration) & 7;
+
+                            int nx = x + dx[i];
+                            int nz = z + dz[i];
+                            int h = heightMap[nx+nz*size];
+
+                            if (h >= 0 && h < lowest) {
+                                lowest = h;
+                                targetX = nx;
+                                targetZ = nz;
+                            }
+                        }
+
+                        int difference = height - lowest;
+
+                        if (difference <= talus) continue;
+
+                        int transfer = std::min(2,(difference-talus+1)/2);
+                        int targetIdx = targetX + targetZ*size;
+
+                        for (int i = 0; i < transfer; i++) {
+                            int sy = heightMap[idx];
+                            int ty = heightMap[targetIdx]+1;
+
+                            uint8_t material = world.GetVoxel(
+                                x+offsetX,sy,z+offsetZ
+                            );
+
+                            if (!material) break;
+
+                            world.SetVoxel(x+offsetX,sy,z+offsetZ,0);
+                            world.SetVoxel(targetX+offsetX,ty,targetZ+offsetZ,material);
+
+                            heightMap[idx]--;
+                            heightMap[targetIdx]++;
+
+                            while (heightMap[idx] >= 0 &&
+                                !world.GetVoxel(x+offsetX,heightMap[idx],z+offsetZ)) {
+                                heightMap[idx]--;
+                            }
+
+                            changed = true;
+
+                            if (heightMap[idx] <= heightMap[targetIdx]+talus)
+                                break;
+                        }
+                    }
+                }
+
+                if (!changed) break;
+            }
+
+            TIMER_END(erosion);
+        
         std::vector<Vector3> chunksWithMesh;
+        TIMER_START(check_filled_out);
         for (int x = 0; x < mwx; x++) {
-            for (int y = 0; y < mwy; y++) {
+            for (int y = 15; y < mwy; y++) {
                 for (int z = 0; z < mwz; z++) {
                     if (world.chunks[x][y][z].hasAllocatedData) {
-                        //must mesh
-                        chunksWithMesh.push_back({(float)x,(float)y,(float)z});
-                        world.chunks[x][y][z].GenMesh();
+                        world.chunks[x][y][z].CheckFillOut();
                     }
                 }
             }
         }
-        
+        TIMER_END(check_filled_out);
+        TIMER_START(mesh);
+        for (int x = 0; x < mwx; x++) {
+            for (int z = 0; z < mwz; z++) {
+                for (int y = 15; y < mwy; y++) {
+                    if (world.chunks[x][y][z].hasAllocatedData) {
+                        //must mesh
+                        world.chunks[x][y][z].GenMesh(
+                            x > 0     ? world.chunks[x-1][y][z].occupancyMaskRight  : 0,
+                            x < mwx-1 ? world.chunks[x+1][y][z].occupancyMaskLeft   : 0,
+                            y > 0     ? world.chunks[x][y-1][z].occupancyMaskTop    : 0,
+                            y < mwy-1 ? world.chunks[x][y+1][z].occupancyMaskBottom : 0,
+                            z > 0     ? world.chunks[x][y][z-1].occupancyMaskFront  : 0,
+                            z < mwz-1 ? world.chunks[x][y][z+1].occupancyMaskBack   : 0,
+                            8.0f
+                        );
+
+                        if (world.chunks[x][y][z].mesh.vertexCount > 0)
+                            chunksWithMesh.push_back({(float)x,(float)y,(float)z});
+                    }
+                }
+            }
+        }
+        TIMER_END(mesh);
+        TIMER_START(upload);
         for (auto t : chunksWithMesh) {
             world.chunks[(int)t.x][(int)t.y][(int)t.z].Upload(shader);    
         }
-        TIMER_END(world_gen);
+        TIMER_END(upload);
         while (!WindowShouldClose()) {
             BeginDrawing();
             ClearBackground(SKYBLUE);
@@ -150,7 +270,7 @@ class App {
             BeginMode3D(camera);
                 
             for (auto t : chunksWithMesh) {
-                            
+                
                 Vector3 position = {
                     (t.x - mwx*0.5f)*4.0f,
                     (t.y - mwy*0.5f)*4.0f,
@@ -159,7 +279,6 @@ class App {
 
                 DrawModel(world.chunks[(int)t.x][(int)t.y][(int)t.z].model, position, 1.0f, WHITE);
             }
-
             if (viewRenderWires) rlDisableWireMode();
             EndMode3D();
 

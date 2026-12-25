@@ -20,17 +20,6 @@ const bool outputTimers = true;
     std::chrono::duration<double, std::milli>( \
     std::chrono::steady_clock::now() - name).count())
 #define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
-enum PRIMITIVE_TYPE {
-    SPHERE = 0,
-    BOX = 1,
-    CYLINDER = 2,
-    CONE = 3,
-    PLANE = 4,
-    TORUS = 5,
-    CAPSULE = 6,
-    ELLIPSOID = 7,
-    POLYGON = 8
-};
 
 #define PushBit(ID) do { \
     int idx = (ID); \
@@ -117,7 +106,6 @@ struct CSGNode {
         MemFree(occupancyB);
     }
     void PrecomputeMeshData(const Mesh& a, const Mesh& b, float res = 16.0f) {
-
         auto FloodFill = [&](uint64_t* occupancy, uint8_t* voxels, uint8_t value, int width, int height, int depth) {
 
             int size = width * height * depth;
@@ -565,11 +553,15 @@ struct CSGNode {
                         int idx = INDEX(x,y,z,width,height,depth);
 
                         if (!voxels[idx]) continue;
-                        world->SetVoxel(ox+x,oy+y,oz+z,voxels[idx] == 1 ? colorA : colorB);
+                        if (!world->chunks[(ox+x)>>5][(oy+y)>>5][(oz+z)>>5].hasAllocatedData) {
+                            world->chunks[(ox+x)>>5][(oy+y)>>5][(oz+z)>>5].Allocate();
+                        }
+                        if ((x+ox) >= mwx*32 || (y+oy) >= mwy *32 || (z+oz) >= mwz*32 ) continue;
+                        world->chunks[(ox+x)>>5][(oy+y)>>5][(oz+z)>>5].voxels[((x+ox) & 31) + (((y+oy) & 31) << 5) + (((z+oz) & 31) << 10)] = voxels[idx] == 1 ? colorA : colorB;
                     }
-                }
+                }  
             }
-       }
+        }
         if (generateMeshData && parentNode) {
             int voxelCount = 0;
             for (int z = 0; z < width*depth*height; z++) {
@@ -601,7 +593,7 @@ struct CSGNode {
                     }
                 }
             }
-
+            
             out.vertexCount = faceCount*3;
             out.triangleCount = faceCount;
 
@@ -709,8 +701,37 @@ struct CSGNode {
             }
 
         }
-        if (left)  left->GenMesh(world,res,generateMeshData);
-        if (right) right->GenMesh(world,res,generateMeshData);
+        if (left)  {
+            PrimitiveKey primitive;
+            primitive.size = left->primitive.size;
+            primitive.shape = left->primitive.shape;
+            primitive.resolution = 4;
+            if (!world->cachedPrimitives[primitive].exists) {
+                world->cachedPrimitives[primitive].exists = true;
+                //store into it the child data so it can be loaded
+            }
+            else {
+                //load from it to the child
+            }
+            
+            left->GenMesh(world,res,generateMeshData);
+       
+        }
+        if (right) {
+            PrimitiveKey primitive;
+            primitive.size = right->primitive.size;
+            primitive.shape = right->primitive.shape;
+            primitive.resolution = 4;
+            if (!world->cachedPrimitives[primitive].exists) {
+                world->cachedPrimitives[primitive].exists = true;
+                //store into it the child data so it can be loaded
+            }
+            else {
+                //load from it to the child
+            }
+
+            right->GenMesh(world,res,generateMeshData);
+        }
         if (left && right) {
             switch (op) {
                 case UNION:
