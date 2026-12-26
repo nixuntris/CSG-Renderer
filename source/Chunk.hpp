@@ -6,6 +6,7 @@ const int mwx = 100;
 const int mwy = 32;
 const int mwz = 100;
 
+#define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
 const int corners[8][3] = {
     {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
     {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
@@ -72,6 +73,7 @@ struct CachedPrimitiveData {
 };
 class Chunk {
     public:
+    int storedMesh = 0; //0 means none, 1 - 32^3, 2 - 16^3, 3 - 16^3 yk how it goes, wondering how i should go for higher lods, will it become an important enough issue when I am still working on this experiment?
     uint8_t *voxels; //each chunk is 32^3
     bool hasAllocatedData;
     Mesh mesh;
@@ -83,7 +85,7 @@ class Chunk {
     uint32_t occupancyMaskTop; // Y+
     uint32_t occupancyMaskBack; // Z-
     uint32_t occupancyMaskFront; // Z+
-    
+    bool uploaded = false;
     void Allocate() {
         if (hasAllocatedData) return;
         voxels = (uint8_t*)MemAlloc(32*32*32);
@@ -96,27 +98,55 @@ class Chunk {
         hasAllocatedData = false;
         free(voxels);
     }
-    inline int FaceCull(uint8_t* faceChecks, uint32_t left, uint32_t right, uint32_t bottom, uint32_t top, uint32_t back, uint32_t front) {
+    inline int FaceCull(uint8_t* faceChecks, uint8_t *pushedInData, uint8_t *ambientOcclusion, uint32_t left, uint32_t right, uint32_t bottom, uint32_t top, uint32_t back, uint32_t front) {
         int faceCount = 0;
 
-        for (int z = 0; z < 32; z++) {
-            for (int y = 0; y < 32; y++) {
-                for (int x = 0; x < 32; x++) {
-                    int idx = x + y*32 + z*1024;
+        for (int z = 0; z < 32/storedMesh; z++) {
+            for (int y = 0; y < 32/storedMesh; y++) {
+                for (int x = 0; x < 32/storedMesh; x++) {
+                    int idx = x + y*(32/storedMesh) + z*((32/storedMesh)*(32/storedMesh));
 
-                    if (voxels[idx] == 0) {
+                    if (pushedInData[idx] == 0) {
                         faceChecks[idx] = 0;
                         continue;
                     }
+                    uint8_t ao = 0;
 
                     uint8_t mask =
-                        ((x == 31 ? !(right  & (1u << z)) : voxels[idx+1]    == 0) << 0) |
-                        ((x == 0  ? !(left   & (1u << z)) : voxels[idx-1]    == 0) << 1) |
-                        ((y == 31 ? !(top    & (1u << z)) : voxels[idx+32]   == 0) << 2) |
-                        ((y == 0  ? !(bottom & (1u << z)) : voxels[idx-32]   == 0) << 3) |
-                        ((z == 31 ? !(front  & (1u << y)) : voxels[idx+1024] == 0) << 4) |
-                        ((z == 0  ? !(back   & (1u << y)) : voxels[idx-1024] == 0) << 5);
+                        ((x == (32/storedMesh-1) ? !(right  & (1u << z)) : pushedInData[idx+1]    == 0) << 0) |
+                        ((x == 0  ? !(left   & (1u << z)) : pushedInData[idx-1]    == 0) << 1) |
+                        ((y == (32/storedMesh-1) ? !(top    & (1u << z)) : pushedInData[idx+(32/storedMesh)]   == 0) << 2) |
+                        ((y == 0  ? !(bottom & (1u << z)) : pushedInData[idx-(32/storedMesh)]   == 0) << 3) |
+                        ((z == (32/storedMesh-1) ? !(front  & (1u << y)) : pushedInData[idx+((32/storedMesh)*(32/storedMesh))] == 0) << 4) |
+                        ((z == 0  ? !(back   & (1u << y)) : pushedInData[idx-((32/storedMesh)*(32/storedMesh))] == 0) << 5);
+                        if (mask) {
+                        if (y > 0) {
+                            ao |= ((x < ((32/storedMesh)-1) && pushedInData[idx+1-(32/storedMesh)]    != 0) << 0);
+                            ao |= ((x > 0  && pushedInData[idx-1-(32/storedMesh)]    != 0) << 1);
+                            ao |= ((z < ((32/storedMesh)-1) && pushedInData[idx+(32/storedMesh)*(32/storedMesh)-(32/storedMesh)] != 0) << 4);
+                            ao |= ((z > 0  && pushedInData[idx-(32/storedMesh)*(32/storedMesh)-(32/storedMesh)] != 0) << 5);
+                        }
 
+                        if ((mask & 4) && y < (32/storedMesh)-1) {
+                            ao |= ((
+                                (x < ((32/storedMesh)-1) && pushedInData[idx+(32/storedMesh)+1]    != 0) ||
+                                (x > 0  && pushedInData[idx+(32/storedMesh)-1]    != 0) ||
+                                (z < ((32/storedMesh)-1) && pushedInData[idx+(32/storedMesh)+(32/storedMesh)*(32/storedMesh)] != 0) ||
+                                (z > 0  && pushedInData[idx+(32/storedMesh)-(32/storedMesh)*(32/storedMesh)] != 0)
+                            ) << 2);
+                        }
+
+                        if ((mask & 8) && y > 0) {
+                            ao |= ((
+                                (x < ((32/storedMesh)-1) && pushedInData[idx-(32/storedMesh)+1]    != 0) ||
+                                (x > 0  && pushedInData[idx-(32/storedMesh)-1]    != 0) ||
+                                (z < ((32/storedMesh)-1) && pushedInData[idx-(32/storedMesh)+(32/storedMesh)*(32/storedMesh)] != 0) ||
+                                (z > 0  && pushedInData[idx-(32/storedMesh)-(32/storedMesh)*(32/storedMesh)] != 0)
+                            ) << 3);
+                        }
+                    }
+
+                    ambientOcclusion[idx] = ao;
                     faceChecks[idx] = mask;
                     faceCount += __popcnt(mask);
                 }
@@ -125,7 +155,7 @@ class Chunk {
 
         return faceCount;
     }
-    inline void SpawnFaces(uint8_t* faceChecks, int faceCount, float res=8.0f) {
+    inline void SpawnFaces(uint8_t* faceChecks, uint8_t *pushedInData, uint8_t *ambientOcclusion, int faceCount, float res=8.0f) {
         Mesh out{};
         if (faceCount == 0) return;
 
@@ -137,31 +167,38 @@ class Chunk {
         int verticeId = 0;
         int colorId = 0;
 
-        for (int z = 0; z < 32; z++) {
-            for (int y = 0; y < 32; y++) {
-                for (int x = 0; x < 32; x++) {
-                    int idx = x + y*32 + z*1024;
-
+        for (int z = 0; z < 32/storedMesh; z++) {
+            for (int y = 0; y < 32/storedMesh; y++) {
+                for (int x = 0; x < 32/storedMesh; x++) {
+                    int idx = x + y*(32/storedMesh) + z*((32/storedMesh)*(32/storedMesh));
+                    uint8_t ao = ambientOcclusion[idx];
                     uint8_t mask = faceChecks[idx];
                     if (!mask) continue;
 
-                    Color color = colors[voxels[idx]-1];
-
+                    Color color = colors[pushedInData[idx]-1];
+                    float voxelDither = float(GetRandomValue(98,100))/100.0f;
                     for (int f = 0; f < 6; f++) {
                         if (mask & (1u << f)) {
                             int v0 = faces[f][0];
-
+                            
                             for (int i = 0; i < 3; i++) {
                                 int v = faces[f][i];
 
                                 out.vertices[verticeId++] = (x + 2*corners[v][0] - corners[v0][0]) / res;
                                 out.vertices[verticeId++] = (y + 2*corners[v][1] - corners[v0][1]) / res;
                                 out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res;
-
-                                out.colors[colorId++] = color.r;
-                                out.colors[colorId++] = color.g;
-                                out.colors[colorId++] = color.b;
-                                out.colors[colorId++] = color.a;
+                                if (ao & (1u << f)) {
+                                    out.colors[colorId++] = color.r*voxelDither;
+                                    out.colors[colorId++] = color.g*voxelDither;
+                                    out.colors[colorId++] = color.b*voxelDither;
+                                    out.colors[colorId++] = color.a;
+                                }
+                                else {
+                                    out.colors[colorId++] = color.r*0.95*voxelDither;
+                                    out.colors[colorId++] = color.g*0.95*voxelDither;
+                                    out.colors[colorId++] = color.b*0.95*voxelDither;
+                                    out.colors[colorId++] = color.a;
+                                }
                             }
                         }
                     }
@@ -171,18 +208,64 @@ class Chunk {
         this->mesh = out;
     }
     
-    void GenMesh(uint32_t left, uint32_t right, uint32_t bottom, uint32_t top, uint32_t back, uint32_t front, float res=8.0f) {
+    void GenMesh(uint32_t left, uint32_t right, uint32_t bottom, uint32_t top, uint32_t back, uint32_t front, float res=8.0f, int lod = 1) {
         if (!hasAllocatedData) return;
+        storedMesh = lod;
         uint8_t faceChecks[32*32*32];
-        int faceCount = FaceCull(faceChecks, left, right, bottom, top, back, front);
-        SpawnFaces(faceChecks,faceCount,res);
+        uint8_t ambientOcclusion[32*32*32];
+        uint8_t *temporaryLod = (uint8_t*)MemAlloc((32/lod)*(32/lod)*(32/lod));
+        memset(temporaryLod,0,(32/lod)*(32/lod)*(32/lod));
+        for (int lodX = 0; lodX < 32/lod; lodX++) {
+            for (int lodY = 0; lodY < 32/lod; lodY++) {
+                for (int lodZ = 0; lodZ < 32/lod; lodZ++) {
+                    bool run = true;
+                    uint8_t type = 0;
+                    for (int subBrickX = 0; subBrickX < lod && run; subBrickX++) {
+                        for (int subBrickY = 0; subBrickY < lod && run; subBrickY++) {
+                            for (int subBrickZ = 0; subBrickZ < lod && run; subBrickZ++) {
+                                int totalX = lodX*lod+subBrickX;
+                                int totalY = lodY*lod+subBrickY;
+                                int totalZ = lodZ*lod+subBrickZ;
+                                int id = INDEX(totalX,totalY,totalZ,32,32,32);
+                                if (voxels[id]!=0) {
+                                    type = voxels[id];
+                                    run = false;
+                                    break;
+                                }
+                            }       
+                        }   
+                    }
+                    if (!run) temporaryLod[INDEX(lodX,lodY,lodZ,32/lod,32/lod,32/lod)] = type;
+                }
+            }
+        }
+        if (lod==1) {
+            int faceCount = FaceCull(faceChecks,voxels, ambientOcclusion, left, right, bottom, top, back, front);
+            SpawnFaces(faceChecks,voxels, ambientOcclusion, faceCount,res);
+        
+        }
+        else {
+            int faceCount = FaceCull(faceChecks,temporaryLod, ambientOcclusion, left, right, bottom, top, back, front);
+            SpawnFaces(faceChecks,temporaryLod, ambientOcclusion, faceCount,res);
+        }
+        MemFree(temporaryLod);
     }
+    void Unload() {
+        if (!uploaded) return;
+
+        UnloadModel(model);
+        model = {};
+        mesh = {};
+        uploaded = false;
+    }
+
     void Upload(Shader shader) {
-        if (mesh.vertexCount == 0) return;
+        if (uploaded || mesh.vertexCount == 0) return;
 
         UploadMesh(&mesh, false);
         model = LoadModelFromMesh(mesh);
         model.materials[0].shader = shader;
+        uploaded = true;
     }
     void CheckFillOut() {
         filledOut = 0;

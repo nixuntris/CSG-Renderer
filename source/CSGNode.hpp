@@ -19,7 +19,6 @@ const bool outputTimers = true;
 #define TIMER_END(name) if (outputTimers) printf(#name ": %.3f ms\n", \
     std::chrono::duration<double, std::milli>( \
     std::chrono::steady_clock::now() - name).count())
-#define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
 
 #define PushBit(ID) do { \
     int idx = (ID); \

@@ -4,6 +4,44 @@
 #include "raylib.h"
 #include <intrin.h>
 
+struct Frustum {
+    Vector4 planes[6];
+    int px[6], py[6], pz[6];
+};
+
+inline Frustum GetFrustum(const Matrix& m) {
+    Frustum f;
+
+    f.planes[0] = {m.m3+m.m0, m.m7+m.m4, m.m11+m.m8,  m.m15+m.m12};
+    f.planes[1] = {m.m3-m.m0, m.m7-m.m4, m.m11-m.m8,  m.m15-m.m12};
+    f.planes[2] = {m.m3+m.m1, m.m7+m.m5, m.m11+m.m9,  m.m15+m.m13};
+    f.planes[3] = {m.m3-m.m1, m.m7-m.m5, m.m11-m.m9,  m.m15-m.m13};
+    f.planes[4] = {m.m3+m.m2, m.m7+m.m6, m.m11+m.m10, m.m15+m.m14};
+    f.planes[5] = {m.m3-m.m2, m.m7-m.m6, m.m11-m.m10, m.m15-m.m14};
+
+    for (int i = 0; i < 6; i++) {
+        f.px[i] = f.planes[i].x >= 0;
+        f.py[i] = f.planes[i].y >= 0;
+        f.pz[i] = f.planes[i].z >= 0;
+    }
+
+    return f;
+}
+
+inline bool BoxInFrustum(const BoundingBox& box, const Frustum& f) {
+    const Vector3 bounds[2] = {box.min, box.max};
+
+    for (int i = 0; i < 6; i++) {
+        const Vector4 p = f.planes[i];
+
+        if (p.x * bounds[f.px[i]].x +
+            p.y * bounds[f.py[i]].y +
+            p.z * bounds[f.pz[i]].z +
+            p.w < 0.0f) return false;
+    }
+
+    return true;
+}
 inline Mesh SpawnMeshCube(float width, float height, float length)
 {
     Mesh mesh = { 0 };

@@ -9,6 +9,7 @@ class App {
     bool viewRenderWires = false;
     bool stopTime = false;
     float t;
+    int maxGeneratedChunksInFrame = 8;
     World world;
     App(int width=1920, int height=1080) {
         InitWindow(width,height,"a");
@@ -227,57 +228,81 @@ class App {
                 for (int z = 0; z < mwz; z++) {
                     if (world.chunks[x][y][z].hasAllocatedData) {
                         world.chunks[x][y][z].CheckFillOut();
+                        
+                        chunksWithMesh.push_back({(float)x,(float)y,(float)z});
                     }
                 }
             }
         }
         TIMER_END(check_filled_out);
-        TIMER_START(mesh);
-        for (int x = 0; x < mwx; x++) {
-            for (int z = 0; z < mwz; z++) {
-                for (int y = 15; y < mwy; y++) {
-                    if (world.chunks[x][y][z].hasAllocatedData) {
-                        //must mesh
-                        world.chunks[x][y][z].GenMesh(
-                            x > 0     ? world.chunks[x-1][y][z].occupancyMaskRight  : 0,
-                            x < mwx-1 ? world.chunks[x+1][y][z].occupancyMaskLeft   : 0,
-                            y > 0     ? world.chunks[x][y-1][z].occupancyMaskTop    : 0,
-                            y < mwy-1 ? world.chunks[x][y+1][z].occupancyMaskBottom : 0,
-                            z > 0     ? world.chunks[x][y][z-1].occupancyMaskFront  : 0,
-                            z < mwz-1 ? world.chunks[x][y][z+1].occupancyMaskBack   : 0,
-                            8.0f
-                        );
-
-                        if (world.chunks[x][y][z].mesh.vertexCount > 0)
-                            chunksWithMesh.push_back({(float)x,(float)y,(float)z});
-                    }
-                }
-            }
-        }
-        TIMER_END(mesh);
-        TIMER_START(upload);
-        for (auto t : chunksWithMesh) {
-            world.chunks[(int)t.x][(int)t.y][(int)t.z].Upload(shader);    
-        }
-        TIMER_END(upload);
         while (!WindowShouldClose()) {
             BeginDrawing();
             ClearBackground(SKYBLUE);
 
             UpdateCamera(&camera,CAMERA_FREE);
-
+            std::vector<Vector3> chunkGenerationIds(maxGeneratedChunksInFrame);
             if (viewRenderWires) rlEnableWireMode();
             BeginMode3D(camera);
-                
+            Frustum frustum = GetFrustum(MatrixMultiply(
+                rlGetMatrixModelview(), rlGetMatrixProjection()
+            ));
             for (auto t : chunksWithMesh) {
-                
+                int x = t.x;
+                int y = t.y;
+                int z = t.z;
                 Vector3 position = {
                     (t.x - mwx*0.5f)*4.0f,
                     (t.y - mwy*0.5f)*4.0f,
                     (t.z - mwz*0.5f)*4.0f
                 };
+                float dist = Vector3Distance(position,camera.position);
+                int lodLevel = 1;
+                if (dist>60) lodLevel = 4;
+                if (dist>40) lodLevel = 2;
+                if (world.chunks[x][y][z].storedMesh==lodLevel) {
+                    if (world.chunks[x][y][z].uploaded) DrawModel(world.chunks[x][y][z].model, position, lodLevel, WHITE);
+                }
+                else {
+                    chunkGenerationIds.push_back(t);
+                }
+            }
+            if (chunkGenerationIds.size()!=0) {
+                //unload and upload are cheap eitherway, so idgaf about reporting them, it's like 8 chunks
+                for (auto t : chunkGenerationIds) {
+                    world.chunks[(int)t.x][(int)t.y][(int)t.z].Unload();    
+                }
 
-                DrawModel(world.chunks[(int)t.x][(int)t.y][(int)t.z].model, position, 1.0f, WHITE);
+                TIMER_START(meshing);
+                for (auto t : chunkGenerationIds) {
+                    int x = t.x;
+                    int y = t.y;
+                    int z = t.z;
+                    
+                    Vector3 position = {
+                        (t.x - mwx*0.5f)*4.0f,
+                        (t.y - mwy*0.5f)*4.0f,
+                        (t.z - mwz*0.5f)*4.0f
+                    };
+                    float dist = Vector3Distance(position,camera.position);
+                    int lodLevel = 1;
+                    if (dist>60) lodLevel = 4;
+                    if (dist>40) lodLevel = 2;
+    
+                    world.chunks[x][y][z].GenMesh(
+                        x > 0     ? world.chunks[x-1][y][z].occupancyMaskRight  : 0,
+                        x < mwx-1 ? world.chunks[x+1][y][z].occupancyMaskLeft   : 0,
+                        y > 0     ? world.chunks[x][y-1][z].occupancyMaskTop    : 0,
+                        y < mwy-1 ? world.chunks[x][y+1][z].occupancyMaskBottom : 0,
+                        z > 0     ? world.chunks[x][y][z-1].occupancyMaskFront  : 0,
+                        z < mwz-1 ? world.chunks[x][y][z+1].occupancyMaskBack   : 0,
+                        8.0f,
+                        lodLevel
+                    );
+                }
+                TIMER_END(meshing);
+                for (auto t : chunkGenerationIds) {
+                    world.chunks[(int)t.x][(int)t.y][(int)t.z].Upload(shader);    
+                }
             }
             if (viewRenderWires) rlDisableWireMode();
             EndMode3D();
