@@ -67,9 +67,15 @@ struct PrimitiveKey {
                std::tie(other.shape, other.size.x, other.size.y, other.size.z, other.resolution);
     }
 };
-
 struct CachedPrimitiveData {
     bool exists = false;
+
+    std::vector<uint64_t> occupancy;
+    std::vector<uint8_t> voxels;
+
+    int width;
+    int height;
+    int depth;
 };
 class Chunk {
     public:

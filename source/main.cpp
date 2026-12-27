@@ -126,100 +126,86 @@ class App {
         TIMER_END(blit_csg_into_world);
         TIMER_START(erosion);
 
-            constexpr int size = 448;
-            constexpr int iterations = 64;
-            constexpr int talus = 2;
+        const int size = 448;
+        const int iterations = 64;
+        const int talus = 2;
+        int offsetX = mwx*16 - size/2;
+        int offsetZ = mwz*16 - size/2;
+        int heightMap[size*size];
+        memset(heightMap,-1,size*size*sizeof(int));
+        for (int z = 0; z < size; z++) {
+            for (int x = 0; x < size; x++) {
+                for (int y = mwy*32-1; y >= 0; y--) {
+                                
+                    Chunk& chunk = world.chunks[(x+offsetX) >> 5][y >> 5][(z+offsetZ) >> 5];
 
-            int offsetX = mwx*16 - size/2;
-            int offsetZ = mwz*16 - size/2;
-
-            std::vector<int> heightMap(size*size,-1);
-
-            for (int z = 0; z < size; z++) {
-                for (int x = 0; x < size; x++) {
-                    for (int y = mwy*32-1; y >= 0; y--) {
-                        if (world.GetVoxel(x+offsetX,y,z+offsetZ)) {
-                            heightMap[x+z*size] = y;
-                            break;
-                        }
+                    if (!chunk.hasAllocatedData) continue;
+                    
+                    if (chunk.voxels[((offsetX+x) & 31) + ((y & 31) << 5) + (((offsetZ+z) & 31) << 10)]) {
+                        heightMap[x+z*size] = y;
+                        break;
                     }
                 }
             }
-
-            const int dx[8] = {1,-1,0,0,1,-1,1,-1};
-            const int dz[8] = {0,0,1,-1,1,1,-1,-1};
-
-            for (int iteration = 0; iteration < iterations; iteration++) {
-                bool changed = false;
-
-                for (int iz = 1; iz < size-1; iz++) {
-                    for (int ix = 1; ix < size-1; ix++) {
-                        int x = (iteration & 1) ? size-1-ix : ix;
-                        int z = (iteration & 2) ? size-1-iz : iz;
-
-                        int idx = x + z*size;
-                        int height = heightMap[idx];
-
-                        if (height <= 0) continue;
-
-                        int lowest = height;
-                        int targetX = x;
-                        int targetZ = z;
-
-                        for (int j = 0; j < 8; j++) {
-                            int i = (j + iteration) & 7;
-
-                            int nx = x + dx[i];
-                            int nz = z + dz[i];
-                            int h = heightMap[nx+nz*size];
-
-                            if (h >= 0 && h < lowest) {
-                                lowest = h;
-                                targetX = nx;
-                                targetZ = nz;
-                            }
+        }
+        const int dx[8] = {1,-1,0,0,1,-1,1,-1};
+        const int dz[8] = {0,0,1,-1,1,1,-1,-1};
+        for (int iteration = 0; iteration < iterations; iteration++) {
+            bool changed = false;
+            for (int iz = 1; iz < size-1; iz++) {
+                for (int ix = 1; ix < size-1; ix++) {
+                    int x = (iteration & 1) ? size-1-ix : ix;
+                    int z = (iteration & 2) ? size-1-iz : iz;
+                    int idx = x + z*size;
+                    int height = heightMap[idx];
+                    if (height <= 0) continue;
+                    int lowest = height;
+                    int targetX = x;
+                    int targetZ = z;
+                    for (int j = 0; j < 8; j++) {
+                        int i = (j + iteration) & 7;
+                        int nx = x + dx[i];
+                        int nz = z + dz[i];
+                        int h = heightMap[nx+nz*size];
+                        if (h >= 0 && h < lowest) {
+                            lowest = h;
+                            targetX = nx;
+                            targetZ = nz;
                         }
-
-                        int difference = height - lowest;
-
-                        if (difference <= talus) continue;
-
-                        int transfer = std::min(2,(difference-talus+1)/2);
-                        int targetIdx = targetX + targetZ*size;
-
-                        for (int i = 0; i < transfer; i++) {
-                            int sy = heightMap[idx];
-                            int ty = heightMap[targetIdx]+1;
-
-                            uint8_t material = world.GetVoxel(
-                                x+offsetX,sy,z+offsetZ
-                            );
-
-                            if (!material) break;
-
-                            world.SetVoxel(x+offsetX,sy,z+offsetZ,0);
-                            world.SetVoxel(targetX+offsetX,ty,targetZ+offsetZ,material);
-
+                    }
+                    int difference = height - lowest;
+                    if (difference <= talus) continue;
+                    int transfer = std::min(2,(difference-talus+1)/2);
+                    int targetIdx = targetX + targetZ*size;
+                    for (int i = 0; i < transfer; i++) {
+                        int sy = heightMap[idx];
+                        int ty = heightMap[targetIdx]+1;
+                                        
+                        Chunk& chunk = world.chunks[(x+offsetX) >> 5][(sy) >> 5][(z+offsetZ) >> 5];
+                        uint8_t material; 
+                        if (!chunk.hasAllocatedData) material = 0;
+                        else material = chunk.voxels[((x+offsetX) & 31) + ((sy & 31) << 5) + (((z+offsetZ) & 31) << 10)];
+                        if (!material) break;
+                        chunk.voxels[((x+offsetX) & 31) + ((sy & 31) << 5) + (((z+offsetZ) & 31) << 10)] = 0;
+                        chunk.voxels[((targetX+offsetX) & 31) + ((ty & 31) << 5) + (((targetZ+offsetZ) & 31) << 10)] = material;
+                        
+                        heightMap[idx]--;
+                        heightMap[targetIdx]++;
+                        while (heightMap[idx] >= 0) {
+                            Chunk &chunk = world.chunks[(x+offsetX)>>5][(heightMap[idx])>>5][(z+offsetZ)>>5];
+                            if (!chunk.hasAllocatedData) break;
+                            if (chunk.voxels[((x+offsetX)&31+((heightMap[idx])&31)<<5 + ((z+offsetZ)&31)<<10)]==0) break;
                             heightMap[idx]--;
-                            heightMap[targetIdx]++;
-
-                            while (heightMap[idx] >= 0 &&
-                                !world.GetVoxel(x+offsetX,heightMap[idx],z+offsetZ)) {
-                                heightMap[idx]--;
-                            }
-
-                            changed = true;
-
-                            if (heightMap[idx] <= heightMap[targetIdx]+talus)
-                                break;
                         }
+                        changed = true;
+                        if (heightMap[idx] <= heightMap[targetIdx]+talus)
+                            break;
                     }
                 }
-
-                if (!changed) break;
             }
-
-            TIMER_END(erosion);
+            if (!changed) break;
+        }
+        TIMER_END(erosion);
         
         std::vector<Vector3> chunksWithMesh;
         TIMER_START(check_filled_out);
@@ -235,12 +221,18 @@ class App {
             }
         }
         TIMER_END(check_filled_out);
+        int keyCount = 0;
+        for (const auto& entry : world.cachedPrimitives) {
+            keyCount++;
+        }
+        printf("Primitives generated: %d \n", keyCount);
         while (!WindowShouldClose()) {
             BeginDrawing();
             ClearBackground(SKYBLUE);
 
             UpdateCamera(&camera,CAMERA_FREE);
-            std::vector<Vector3> chunkGenerationIds(maxGeneratedChunksInFrame);
+            std::vector<Vector3> chunkGenerationIds;
+            chunkGenerationIds.reserve(maxGeneratedChunksInFrame);
             if (viewRenderWires) rlEnableWireMode();
             BeginMode3D(camera);
             Frustum frustum = GetFrustum(MatrixMultiply(
@@ -266,6 +258,7 @@ class App {
                     chunkGenerationIds.push_back(t);
                 }
             }
+            chunkGenerationIds.shrink_to_fit();
             if (chunkGenerationIds.size()!=0) {
                 //unload and upload are cheap eitherway, so idgaf about reporting them, it's like 8 chunks
                 for (auto t : chunkGenerationIds) {

@@ -104,7 +104,72 @@ struct CSGNode {
         MemFree(occupancyA);
         MemFree(occupancyB);
     }
-    void PrecomputeMeshData(const Mesh& a, const Mesh& b, float res = 16.0f) {
+    void PrecomputeMeshData(const Mesh& a, const Mesh& b, World *world, float res = 16.0f) {
+        //not sure if the cache is worth it performance wise tbh
+        auto LoadCache = [&](CSGNode* node, uint64_t* occupancy, uint8_t* voxels, int width, int height, int depth, uint8_t value) {
+
+            if (!node->isLeaf) return false;
+
+            PrimitiveKey key{
+                node->primitive.shape,
+                node->primitive.size,
+                res
+            };
+
+            auto it = world->cachedPrimitives.find(key);
+            if (it == world->cachedPrimitives.end()) return false;
+
+            const auto& cache = it->second;
+
+            if (!cache.exists) return false;
+            if (cache.width != width || cache.height != height || cache.depth != depth)
+                return false;
+
+            int size = width*height*depth;
+
+            memcpy(occupancy, cache.occupancy.data(), ((size+63)/64)*sizeof(uint64_t));
+
+            if (value == 1)
+                memcpy(voxels, cache.voxels.data(), size);
+            else
+                for (int i = 0; i < size; i++)
+                    voxels[i] = cache.voxels[i]*value;
+
+            return true;
+        };
+
+        auto SaveCache = [&](CSGNode* node, uint64_t* occupancy, uint8_t* voxels, int width, int height, int depth, uint8_t value) {
+
+            if (!node->isLeaf) return;
+
+            PrimitiveKey key{
+                node->primitive.shape,
+                node->primitive.size,
+                res
+            };
+
+            auto& cache = world->cachedPrimitives[key];
+
+            int size = width*height*depth;
+
+            cache.width = width;
+            cache.height = height;
+            cache.depth = depth;
+
+            cache.occupancy.assign(occupancy, occupancy+(size+63)/64);
+
+            if (value == 1)
+                cache.voxels.assign(voxels, voxels+size);
+            else {
+                cache.voxels.resize(size);
+
+                for (int i = 0; i < size; i++)
+                    cache.voxels[i] = voxels[i] != 0;
+            }
+
+            cache.exists = true;
+        };
+
         auto FloodFill = [&](uint64_t* occupancy, uint8_t* voxels, uint8_t value, int width, int height, int depth) {
 
             int size = width * height * depth;
@@ -141,90 +206,115 @@ struct CSGNode {
             for (int i = 0; i < size; i++)
                 voxels[i] = ((occupancy[i >> 6] >> (i & 63)) & 1ULL) * value;
         };
+
         widthA  = (int)std::ceil((boxA.max.x - boxA.min.x) * res) + 3;
         heightA = (int)std::ceil((boxA.max.y - boxA.min.y) * res) + 3;
         depthA  = (int)std::ceil((boxA.max.z - boxA.min.z) * res) + 3;
 
-        double offsetXA = -boxA.min.x;
-        double offsetYA = -boxA.min.y;
-        double offsetZA = -boxA.min.z;
+        float offsetXA = -boxA.min.x;
+        float offsetYA = -boxA.min.y;
+        float offsetZA = -boxA.min.z;
+
         widthB  = (int)std::ceil((boxB.max.x - boxB.min.x) * res) + 3;
         heightB = (int)std::ceil((boxB.max.y - boxB.min.y) * res) + 3;
         depthB  = (int)std::ceil((boxB.max.z - boxB.min.z) * res) + 3;
 
-        double offsetXB = -boxB.min.x;
-        double offsetYB = -boxB.min.y;
-        double offsetZB = -boxB.min.z;
+        float offsetXB = -boxB.min.x;
+        float offsetYB = -boxB.min.y;
+        float offsetZB = -boxB.min.z;
+
         if (alreadyMeshed) {
             MemFree(childVoxelsA);
             MemFree(childVoxelsB);
+            MemFree(occupancyA);
+            MemFree(occupancyB);
         }
-        
-        occupancyA = (uint64_t*)MemAlloc((widthA*heightA*depthA+63)/64*sizeof(uint64_t));
-        occupancyB = (uint64_t*)MemAlloc((widthB*heightB*depthB+63)/64*sizeof(uint64_t));
-        childVoxelsA = (uint8_t*)MemAlloc(widthA*heightA*depthA);
-        childVoxelsB = (uint8_t*)MemAlloc(widthB*heightB*depthB);
+
+        int sizeA = widthA*heightA*depthA;
+        int sizeB = widthB*heightB*depthB;
+
+        occupancyA = (uint64_t*)MemAlloc((sizeA+63)/64*sizeof(uint64_t));
+        occupancyB = (uint64_t*)MemAlloc((sizeB+63)/64*sizeof(uint64_t));
+        childVoxelsA = (uint8_t*)MemAlloc(sizeA);
+        childVoxelsB = (uint8_t*)MemAlloc(sizeB);
 
         alreadyMeshed = true;
-        memset(childVoxelsA,0,widthA*heightA*depthA);
-        memset(childVoxelsB,0,widthB*heightB*depthB);
 
-        memset(occupancyA,0,(widthA*heightA*depthA+63)/64*sizeof(uint64_t));
-        memset(occupancyB,0,(widthB*heightB*depthB+63)/64*sizeof(uint64_t));
+        if (!LoadCache(left,occupancyA,childVoxelsA,widthA,heightA,depthA,1)) {
+
+            memset(occupancyA,0,(sizeA+63)/64*sizeof(uint64_t));
+
+            for (int i = 0; i < a.vertexCount/3; i++) {
+                Vector3 pointA = {a.vertices[(i*3)*3]   + offsetXA, a.vertices[(i*3)*3+1]   + offsetYA, a.vertices[(i*3)*3+2]   + offsetZA};
+                Vector3 pointB = {a.vertices[(i*3+1)*3] + offsetXA, a.vertices[(i*3+1)*3+1] + offsetYA, a.vertices[(i*3+1)*3+2] + offsetZA};
+                Vector3 pointC = {a.vertices[(i*3+2)*3] + offsetXA, a.vertices[(i*3+2)*3+1] + offsetYA, a.vertices[(i*3+2)*3+2] + offsetZA};
+
+                float ab = Distance(pointA, pointB);
+                float ac = Distance(pointA, pointC);
+                float bc = Distance(pointB, pointC);
+
+                int steps = std::max(1, (int)ceilf(std::max(ab, std::max(ac, bc)) * 2.0f * res));
+
+                for (int u = 0; u <= steps; u++) {
+                    for (int v = 0; v <= steps - u; v++) {
+                        float s = (float)u / steps;
+                        float t = (float)v / steps;
+                        float w = 1.0f - s - t;
+
+                        int x = (pointA.x * w + pointB.x * s + pointC.x * t) * res;
+                        int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
+                        int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
+
+                        if (x >= 0 && x < widthA && y >= 0 && y < heightA && z >= 0 && z < depthA) {
+                            int id = INDEX(x,y,z,widthA,heightA,depthA);
+                            occupancyA[id >> 6] |= 1ULL << (id & 63);
+                        }
+                    }
+                }
+            }
+
+            FloodFill(occupancyA,childVoxelsA,1,widthA,heightA,depthA);
+            SaveCache(left,occupancyA,childVoxelsA,widthA,heightA,depthA,1);
+        }
+
+        if (!LoadCache(right,occupancyB,childVoxelsB,widthB,heightB,depthB,2)) {
+
+            memset(occupancyB,0,(sizeB+63)/64*sizeof(uint64_t));
+
+            for (int i = 0; i < b.vertexCount/3; i++) {
+                Vector3 pointA = {b.vertices[(i*3)*3]   + offsetXB, b.vertices[(i*3)*3+1]   + offsetYB, b.vertices[(i*3)*3+2]   + offsetZB};
+                Vector3 pointB = {b.vertices[(i*3+1)*3] + offsetXB, b.vertices[(i*3+1)*3+1] + offsetYB, b.vertices[(i*3+1)*3+2] + offsetZB};
+                Vector3 pointC = {b.vertices[(i*3+2)*3] + offsetXB, b.vertices[(i*3+2)*3+1] + offsetYB, b.vertices[(i*3+2)*3+2] + offsetZB};
+
+                float ab = Distance(pointA, pointB);
+                float ac = Distance(pointA, pointC);
+                float bc = Distance(pointB, pointC);
+
+                int steps = std::max(1, (int)ceilf(std::max(ab, std::max(ac, bc)) * 2.0f * res));
+
+                for (int u = 0; u <= steps; u++) {
+                    for (int v = 0; v <= steps - u; v++) {
+                        float s = (float)u / steps;
+                        float t = (float)v / steps;
+                        float w = 1.0f - s - t;
+
+                        int x = (pointA.x * w + pointB.x * s + pointC.x * t) * res;
+                        int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
+                        int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
+
+                        if (x >= 0 && x < widthB && y >= 0 && y < heightB && z >= 0 && z < depthB) {
+                            int id = INDEX(x,y,z,widthB,heightB,depthB);
+                            occupancyB[id >> 6] |= 1ULL << (id & 63);
+                        }
+                    }
+                }
+            }
+
+            FloodFill(occupancyB,childVoxelsB,2,widthB,heightB,depthB);
+            SaveCache(right,occupancyB,childVoxelsB,widthB,heightB,depthB,2);
+        }
+
         recompute = false;
-        for (int i = 0; i < a.vertexCount/3; i++) {
-            Vector3 pointA = {a.vertices[(i*3)*3]   + offsetXA, a.vertices[(i*3)*3+1]  + offsetYA, a.vertices[(i*3)*3+2]   + offsetZA};
-            Vector3 pointB = {a.vertices[(i*3+1)*3] + offsetXA,a.vertices[(i*3+1)*3+1] + offsetYA, a.vertices[(i*3+1)*3+2] + offsetZA};
-            Vector3 pointC = {a.vertices[(i*3+2)*3] + offsetXA,a.vertices[(i*3+2)*3+1] + offsetYA, a.vertices[(i*3+2)*3+2] + offsetZA};
-            float ab = Distance(pointA, pointB);
-            float ac = Distance(pointA, pointC);
-            float bc = Distance(pointB, pointC);
-            int steps = std::max(1, (int)ceilf(std::max(ab, std::max(ac, bc)) * 2.0f * res));
-            for (int u = 0; u <= steps; u++) {
-                for (int v = 0; v <= steps - u; v++) {
-                    float s = (float)u / steps;
-                    float t = (float)v / steps;
-                    float w = 1.0f - s - t;
-                    int x = (pointA.x * w + pointB.x * s + pointC.x * t) * res;
-                    int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
-                    int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
-                    if (x >= 0 && x < widthA && y >= 0 && y < heightA && z >= 0 && z < depthA) {
-                        int id = INDEX(x,y,z,widthA,heightA,depthA);
-                        occupancyA[id >> 6] |= 1ULL << (id & 63);
-                    }
-                        
-                }
-            }
-        }
-        for (int i = 0; i < b.vertexCount/3; i++) {
-            Vector3 pointA = {b.vertices[(i*3)*3] + offsetXB, b.vertices[(i*3)*3+1] + offsetYB, b.vertices[(i*3)*3+2] + offsetZB};
-            Vector3 pointB = {b.vertices[(i*3+1)*3] + offsetXB, b.vertices[(i*3+1)*3+1] + offsetYB, b.vertices[(i*3+1)*3+2] + offsetZB};
-            Vector3 pointC = {b.vertices[(i*3+2)*3] + offsetXB, b.vertices[(i*3+2)*3+1] + offsetYB, b.vertices[(i*3+2)*3+2] + offsetZB};
-            float ab = Distance(pointA, pointB);
-            float ac = Distance(pointA, pointC);
-            float bc = Distance(pointB, pointC);
-            int steps = std::max(1, (int)ceilf(std::max(ab, std::max(ac, bc)) * 2.0f * res));
-
-            for (int u = 0; u <= steps; u++) {
-                for (int v = 0; v <= steps - u; v++) {
-                    float s = (float)u / steps;
-                    float t = (float)v / steps;
-                    float w = 1.0f - s - t;
-                    int x = (pointA.x * w + pointB.x * s + pointC.x * t) * res;
-                    int y = (pointA.y * w + pointB.y * s + pointC.y * t) * res;
-                    int z = (pointA.z * w + pointB.z * s + pointC.z * t) * res;
-
-                    if (x >= 0 && x < widthB && y >= 0 && y < heightB && z >= 0 && z < depthB) {
-                        int id = INDEX(x,y,z,widthB,heightB,depthB);
-                        occupancyB[id >> 6] |= 1ULL << (id & 63);
-
-                    }
-                }
-            }
-        }
-
-        FloodFill(occupancyA,childVoxelsA, 1, widthA, heightA, depthA);
-        FloodFill(occupancyB,childVoxelsB, 2, widthB, heightB, depthB);
     }
     inline int FaceCull(uint8_t*faceChecks, int voxelCount, uint8_t compareValue) {
         
@@ -315,7 +405,7 @@ struct CSGNode {
         }
 
         if (recompute) {
-            PrecomputeMeshData(a,b,res);
+            PrecomputeMeshData(a,b,world,res);
         }
         recompute = false;
         int dxA = (int)round((boxA.min.x - minX) * res);
@@ -415,7 +505,7 @@ struct CSGNode {
         }
 
         if (recompute) {
-            PrecomputeMeshData(a,b,res);
+            PrecomputeMeshData(a,b,world,res);
         }
         recompute = false;
         
@@ -506,7 +596,7 @@ struct CSGNode {
         voxels = (uint8_t*)MemAlloc(int(width)*int(height)*int(depth));
         memset(voxels,0,width*height*depth);
         if (recompute) {
-            PrecomputeMeshData(a,b,res);
+            PrecomputeMeshData(a,b,world,res);
         }
         int dxA = (int)round((boxA.min.x - minX) * res);
         int dyA = (int)round((boxA.min.y - minY) * res);
@@ -700,37 +790,8 @@ struct CSGNode {
             }
 
         }
-        if (left)  {
-            PrimitiveKey primitive;
-            primitive.size = left->primitive.size;
-            primitive.shape = left->primitive.shape;
-            primitive.resolution = 4;
-            if (!world->cachedPrimitives[primitive].exists) {
-                world->cachedPrimitives[primitive].exists = true;
-                //store into it the child data so it can be loaded
-            }
-            else {
-                //load from it to the child
-            }
-            
-            left->GenMesh(world,res,generateMeshData);
-       
-        }
-        if (right) {
-            PrimitiveKey primitive;
-            primitive.size = right->primitive.size;
-            primitive.shape = right->primitive.shape;
-            primitive.resolution = 4;
-            if (!world->cachedPrimitives[primitive].exists) {
-                world->cachedPrimitives[primitive].exists = true;
-                //store into it the child data so it can be loaded
-            }
-            else {
-                //load from it to the child
-            }
-
-            right->GenMesh(world,res,generateMeshData);
-        }
+        if (left) left->GenMesh(world,res,generateMeshData);
+        if (right) right->GenMesh(world,res,generateMeshData);
         if (left && right) {
             switch (op) {
                 case UNION:
