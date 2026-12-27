@@ -2,10 +2,30 @@
 #include <cinttypes>
 #include <map>
 #include "CustomModels.hpp"
+#include <random>
 const int mwx = 100;
 const int mwy = 32;
 const int mwz = 100;
-
+const inline static uint64_t NextU64(uint64_t& s)
+{
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    return s;
+}
+const inline static int GetRandomValueStreamlined(int min, int max)
+{
+    thread_local std::mt19937 engine{ std::random_device{}() };
+    std::uniform_int_distribution<int> dist(min, max);
+    return dist(engine);
+}
+const inline static int GetRandomValueStreamlinedFast(int min, int max)
+{
+    thread_local uint64_t s = 0x9E3779B97F4A7C15ULL;
+    uint64_t range = (uint64_t)(max - min) + 1;
+    uint64_t r = NextU64(s);
+    return min + (int)(r % range);
+}
 #define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
 const int corners[8][3] = {
     {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},

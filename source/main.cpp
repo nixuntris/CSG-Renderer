@@ -1,6 +1,7 @@
 #include "CSGNode.hpp"
 #include "Chunk.hpp"
 #include <vector>
+
 void CustomTraceLog(int msgType, const char *text, va_list args) {} //force raylib into STAYING QUIET
 class App {
     Camera camera;
@@ -59,14 +60,12 @@ class App {
                 field.shape = BOX;
                 field.position = {0,-1,0};
                 field.size = {spacing,2,spacing};
-
                 field.color = {
-                    (unsigned char)GetRandomValue(65,90),
-                    (unsigned char)GetRandomValue(135,165),
-                    (unsigned char)GetRandomValue(35,60),
+                    (unsigned char)GetRandomValueStreamlined(65,90),
+                    (unsigned char)GetRandomValueStreamlined(135,165),
+                    (unsigned char)GetRandomValueStreamlined(35,60),
                     255
                 };
-
                 Primitive hill = {};
                 hill.shape = CONE;
                 hill.size = {radius,radius,radius};
@@ -125,7 +124,6 @@ class App {
         }
         TIMER_END(blit_csg_into_world);
         TIMER_START(erosion);
-
         const int size = 448;
         const int iterations = 64;
         const int talus = 2;
@@ -136,11 +134,8 @@ class App {
         for (int z = 0; z < size; z++) {
             for (int x = 0; x < size; x++) {
                 for (int y = mwy*32-1; y >= 0; y--) {
-                                
                     Chunk& chunk = world.chunks[(x+offsetX) >> 5][y >> 5][(z+offsetZ) >> 5];
-
                     if (!chunk.hasAllocatedData) continue;
-                    
                     if (chunk.voxels[((offsetX+x) & 31) + ((y & 31) << 5) + (((offsetZ+z) & 31) << 10)]) {
                         heightMap[x+z*size] = y;
                         break;
@@ -180,23 +175,26 @@ class App {
                     for (int i = 0; i < transfer; i++) {
                         int sy = heightMap[idx];
                         int ty = heightMap[targetIdx]+1;
-                                        
-                        Chunk& chunk = world.chunks[(x+offsetX) >> 5][(sy) >> 5][(z+offsetZ) >> 5];
-                        uint8_t material; 
-                        if (!chunk.hasAllocatedData) material = 0;
-                        else material = chunk.voxels[((x+offsetX) & 31) + ((sy & 31) << 5) + (((z+offsetZ) & 31) << 10)];
-                        if (!material) break;
-                        chunk.voxels[((x+offsetX) & 31) + ((sy & 31) << 5) + (((z+offsetZ) & 31) << 10)] = 0;
-                        chunk.voxels[((targetX+offsetX) & 31) + ((ty & 31) << 5) + (((targetZ+offsetZ) & 31) << 10)] = material;
+                        int sx = x + offsetX, sz = z + offsetZ;
+                        int tx = targetX + offsetX, tz = targetZ + offsetZ;
+                        Chunk& src = world.chunks[sx >> 5][sy >> 5][sz >> 5];
+                        Chunk& dst = world.chunks[tx >> 5][ty >> 5][tz >> 5];
+                        if (!src.hasAllocatedData || !dst.hasAllocatedData) break;
                         
-                        heightMap[idx]--;
-                        heightMap[targetIdx]++;
-                        while (heightMap[idx] >= 0) {
-                            Chunk &chunk = world.chunks[(x+offsetX)>>5][(heightMap[idx])>>5][(z+offsetZ)>>5];
-                            if (!chunk.hasAllocatedData) break;
-                            if (chunk.voxels[((x+offsetX)&31+((heightMap[idx])&31)<<5 + ((z+offsetZ)&31)<<10)]==0) break;
-                            heightMap[idx]--;
+                        auto& from = src.voxels[(sx & 31) + ((sy & 31) << 5) + ((sz & 31) << 10)];
+                        auto& to = dst.voxels[(tx & 31) + ((ty & 31) << 5) + ((tz & 31) << 10)];
+                        if (!from || to) break;
+
+                        to = from;
+                        from = 0;
+                        heightMap[targetIdx] = ty;
+                        while (--sy >= 0) {
+                            Chunk& below = world.chunks[sx >> 5][sy >> 5][sz >> 5];
+                            
+
+                            if (below.hasAllocatedData && below.voxels[(sx & 31) + ((sy & 31) << 5) + ((sz & 31) << 10)]) break;
                         }
+                        heightMap[idx] = sy;
                         changed = true;
                         if (heightMap[idx] <= heightMap[targetIdx]+talus)
                             break;
@@ -206,7 +204,7 @@ class App {
             if (!changed) break;
         }
         TIMER_END(erosion);
-        
+
         std::vector<Vector3> chunksWithMesh;
         TIMER_START(check_filled_out);
         for (int x = 0; x < mwx; x++) {
