@@ -3,6 +3,8 @@
 #include <vector>
 
 void CustomTraceLog(int msgType, const char *text, va_list args) {} //force raylib into STAYING QUIET
+
+
 class App {
     Camera camera;
     public:
@@ -56,6 +58,8 @@ class App {
 
                 float height = 0.3f + mountain * (14.0f + noise * 6.0f);
                 float radius = 2.5f + mountain * (3.5f + noise * 1.5f);
+                if (mountain >= 1.0f && ((x + z) & 1))
+                    continue;
                 Primitive field = {};
                 field.shape = BOX;
                 field.position = {0,-1,0};
@@ -66,9 +70,6 @@ class App {
                     (unsigned char)GetRandomValueStreamlined(35,60),
                     255
                 };
-                Primitive hill = {};
-                hill.shape = CONE;
-                hill.size = {radius,radius,radius};
                 if (height > 3.5f) {
                     Primitive base = {};
                     base.shape = SPHERE;
@@ -219,11 +220,6 @@ class App {
             }
         }
         TIMER_END(check_filled_out);
-        int keyCount = 0;
-        for (const auto& entry : world.cachedPrimitives) {
-            keyCount++;
-        }
-        printf("Primitives generated: %d \n", keyCount);
         while (!WindowShouldClose()) {
             BeginDrawing();
             ClearBackground(SKYBLUE);
@@ -253,7 +249,7 @@ class App {
                     if (world.chunks[x][y][z].uploaded) DrawModel(world.chunks[x][y][z].model, position, lodLevel, WHITE);
                 }
                 else {
-                    chunkGenerationIds.push_back(t);
+                    if (chunkGenerationIds.size()<maxGeneratedChunksInFrame) chunkGenerationIds.push_back(t);
                 }
             }
             chunkGenerationIds.shrink_to_fit();
@@ -300,12 +296,12 @@ class App {
 
             if (IsKeyPressed(KEY_F))
                 viewRenderWires = !viewRenderWires;
-
+       //     DrawRectangle(0,0,100,50,{16,16,16,255});
             DrawFPS(0,0);
             EndDrawing();
         }
 
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < counted; i++)
             delete root[i];
     }
     ~App() {
