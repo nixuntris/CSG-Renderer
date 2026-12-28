@@ -6,7 +6,7 @@ in vec4 vertexColor;
 uniform mat4 mvp;
 
 out vec2 fragTexCoord;
-out vec4 fragColor;
+flat out uint colorId;
 
 const vec2 uvs[3] = vec2[3](
     vec2(0,0),
@@ -16,6 +16,6 @@ const vec2 uvs[3] = vec2[3](
 
 void main() {
     fragTexCoord = uvs[gl_VertexID % 3];
-    fragColor = vertexColor;
+    colorId = uint(vertexColor);
     gl_Position = mvp * vec4(vertexPosition, 1.0);
 }

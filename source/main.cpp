@@ -4,13 +4,31 @@
 
 void CustomTraceLog(int msgType, const char *text, va_list args) {} //force raylib into STAYING QUIET
 
+struct Particle {
+    Vector3 velocity;
+    Vector3 position;
+    void Update() {
+        DrawSphere(position,1,BLUE);
+    }
+};
+
+class FluidManager {
+    std::vector<Particle> particles;
+    void Update() {
+        for (auto &t : particles) {
+            t.Update();
+        }
+    }
+    void AddParticle(Vector3 velocity, Vector3 position) {
+        particles.push_back(Particle{velocity,position});
+    }
+};
 
 class App {
     Camera camera;
     public:
     Shader shader;
     bool viewRenderWires = false;
-    bool stopTime = false;
     float t;
     int maxGeneratedChunksInFrame = 8;
     World world;
@@ -64,18 +82,13 @@ class App {
                 field.shape = BOX;
                 field.position = {0,-1,0};
                 field.size = {spacing,2,spacing};
-                field.color = {
-                    (unsigned char)GetRandomValueStreamlined(65,90),
-                    (unsigned char)GetRandomValueStreamlined(135,165),
-                    (unsigned char)GetRandomValueStreamlined(35,60),
-                    255
-                };
+                field.index = 2;
                 if (height > 3.5f) {
                     Primitive base = {};
                     base.shape = SPHERE;
                     base.size = {radius,radius,radius};
                     base.position = {0,0,0};
-                    base.color = GRAY;
+                    base.index = 1;
 
                     Primitive peak = {};
                     peak.position = {0,radius * 0.5f,0};
@@ -87,7 +100,7 @@ class App {
                             height - radius * 0.5f,
                             radius * 0.85f
                         };
-                        peak.color = WHITE;
+                        peak.index = 9;
                     }
                     else {
                         peak.shape = SPHERE;
@@ -96,7 +109,7 @@ class App {
                             radius * 0.75f,
                             radius * 0.75f
                         };
-                        peak.color = GRAY;
+                        peak.index = 1;
                     }
 
                     root[counted] = MakeOp(UNION, MakeLeaf(base), MakeLeaf(peak));
@@ -106,7 +119,7 @@ class App {
                     surface.shape = BOX;
                     surface.position = {0,0,0};
                     surface.size = {spacing,0.5f,spacing};
-                    surface.color = field.color;
+                    surface.index = field.index;
 
                     root[counted] = MakeOp(UNION, MakeLeaf(field), MakeLeaf(surface));
                 }
@@ -229,9 +242,6 @@ class App {
             chunkGenerationIds.reserve(maxGeneratedChunksInFrame);
             if (viewRenderWires) rlEnableWireMode();
             BeginMode3D(camera);
-            Frustum frustum = GetFrustum(MatrixMultiply(
-                rlGetMatrixModelview(), rlGetMatrixProjection()
-            ));
             for (auto t : chunksWithMesh) {
                 int x = t.x;
                 int y = t.y;

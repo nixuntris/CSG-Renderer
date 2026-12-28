@@ -59,7 +59,7 @@ struct Primitive {
     Vector3 position;
     Vector3 size;
     Vector3 axis;
-    Color color;
+    uint8_t index;
 };
 enum Op { UNION, INTERSECTION, DIFFERENCE };
 
@@ -346,7 +346,7 @@ struct CSGNode {
         out->vertexCount = faceCount*3;
         out->triangleCount = faceCount;
         out->vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
-        out->colors = (unsigned char*)MemAlloc(out->vertexCount * 4);
+        out->colors = (unsigned char*)MemAlloc(out->vertexCount);
         int voxelCounter = 0;
         int verticeId = 0;
         int colorId = 0;
@@ -370,9 +370,6 @@ struct CSGNode {
                                 out->vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
 
                                 out->colors[colorId++] = color.r;
-                                out->colors[colorId++] = color.g;
-                                out->colors[colorId++] = color.b;
-                                out->colors[colorId++] = color.a;
                             }
                         }
                     }
@@ -624,18 +621,9 @@ struct CSGNode {
            int ox = round((position.x + minX) * res) + mwx*16;
            int oy = round((position.y + minY) * res) + mwy*16;
            int oz = round((position.z + minZ) * res) + mwz*16;
-           auto GetColorIndex = [](unsigned char* c) -> uint8_t {
-                for (int i = 0; i < 16; i++) {
-                    if (colors[i].r == c[0] &&
-                        colors[i].g == c[1] &&
-                        colors[i].b == c[2])
-                        return i+1;
-                }
-                return 3;
-            };
 
-            uint8_t colorA = GetColorIndex(a.colors);
-            uint8_t colorB = GetColorIndex(b.colors);
+            uint8_t colorA = a.colors[0];
+            uint8_t colorB = b.colors[0];
             for (int z = 0; z < depth; z++) {
                 for (int y = 0; y < height; y++) {
                    for (int x = 0; x < width; x++) {
@@ -692,7 +680,7 @@ struct CSGNode {
             }
 
             out.vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
-            out.colors = (unsigned char*)MemAlloc(out.vertexCount * 4);
+            out.colors = (unsigned char*)MemAlloc(out.vertexCount);
             voxelCounter = 0;
             int verticeId = 0;
             int colorId = 0;
@@ -718,9 +706,6 @@ struct CSGNode {
                                     out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res - offsetZ;
 
                                     out.colors[colorId++] = color.r;
-                                    out.colors[colorId++] = color.g;
-                                    out.colors[colorId++] = color.b;
-                                    out.colors[colorId++] = color.a;
                                 }
                             }
                         }
@@ -738,43 +723,49 @@ struct CSGNode {
             if (!alreadyGeneratedPrimitiveMesh) {
                 alreadyGeneratedPrimitiveMesh = true;
                 switch (primitive.shape) {
-                    case SPHERE:
-                        mesh = SpawnMeshSphere(primitive.size.x, 32, 32);
+                    case SPHERE: {
+                        int rings = std::max(3, (int)ceilf(PI * 0.5f * sqrtf(primitive.size.x * res)));
+                        mesh = SpawnMeshSphere(primitive.size.x, rings, rings * 2);
                         break;
+                    }
                     case BOX:
                         mesh = SpawnMeshCube(primitive.size.x, primitive.size.y, primitive.size.z);
                         break;
                     case CYLINDER:
                         mesh = SpawnMeshCylinder(primitive.size.x, primitive.size.y, 16);
                         break;
-                    case TORUS:
-                        mesh = SpawnMeshTorus(primitive.size.x, primitive.size.y, 16, 32);
+                    case TORUS: {
+                        float radius = primitive.size.y * 0.5f;
+                        float tubeRadius = primitive.size.x * radius;
+
+                        int sides = std::max(3, (int)ceilf(PI * sqrtf(tubeRadius * res)));
+                        int segments = std::max(3, (int)ceilf(PI * sqrtf((radius + tubeRadius) * res)));
+
+                        mesh = SpawnMeshTorus(primitive.size.x, primitive.size.y, sides, segments);
                         break;
+                    }
                     case CONE:
                         mesh = SpawnMeshCone(primitive.size.x, primitive.size.y, 24);
                         break;
                     default:
                         return;
                 }
-                if (!mesh.colors) mesh.colors = (unsigned char*)MemAlloc(mesh.vertexCount * 4);
+                if (!mesh.colors) mesh.colors = (unsigned char*)MemAlloc(mesh.vertexCount);
                 for (int i = 0; i < mesh.vertexCount; i++) {
                     mesh.vertices[i*3]   += primitive.position.x;
                     mesh.vertices[i*3+1] += primitive.position.y;
                     mesh.vertices[i*3+2] += primitive.position.z;
-                    mesh.colors[i*4]   = primitive.color.r;
-                    mesh.colors[i*4+1] = primitive.color.g;
-                    mesh.colors[i*4+2] = primitive.color.b;
-                    mesh.colors[i*4+3] = primitive.color.a;
+                    mesh.colors[i] = primitive.index;
                 }
                 if (mesh.vaoId != 0) {
                 rlUpdateVertexBuffer(mesh.vboId[0], mesh.vertices, mesh.vertexCount * 3 * sizeof(float), 0);
                 if (mesh.vboId[3] != 0) {
-                    rlUpdateVertexBuffer(mesh.vboId[3], mesh.colors, mesh.vertexCount * 4, 0);
+                    rlUpdateVertexBuffer(mesh.vboId[3], mesh.colors, mesh.vertexCount, 0);
                 } else {
-                    mesh.vboId[3] = rlLoadVertexBuffer(mesh.colors, mesh.vertexCount * 4, false);
+                    mesh.vboId[3] = rlLoadVertexBuffer(mesh.colors, mesh.vertexCount, false);
                     rlEnableVertexArray(mesh.vaoId);
                     rlEnableVertexBuffer(mesh.vboId[3]);
-                    rlSetVertexAttribute(3, 4, RL_UNSIGNED_BYTE, true, 0, 0);
+                    rlSetVertexAttribute(3, 1, RL_UNSIGNED_BYTE, true, 0, 0);
                     rlEnableVertexAttribute(3);
                     rlDisableVertexBuffer();
                     rlDisableVertexArray();

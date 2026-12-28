@@ -4,44 +4,6 @@
 #include "raylib.h"
 #include <intrin.h>
 
-struct Frustum {
-    Vector4 planes[6];
-    int px[6], py[6], pz[6];
-};
-
-inline Frustum GetFrustum(const Matrix& m) {
-    Frustum f;
-
-    f.planes[0] = {m.m3+m.m0, m.m7+m.m4, m.m11+m.m8,  m.m15+m.m12};
-    f.planes[1] = {m.m3-m.m0, m.m7-m.m4, m.m11-m.m8,  m.m15-m.m12};
-    f.planes[2] = {m.m3+m.m1, m.m7+m.m5, m.m11+m.m9,  m.m15+m.m13};
-    f.planes[3] = {m.m3-m.m1, m.m7-m.m5, m.m11-m.m9,  m.m15-m.m13};
-    f.planes[4] = {m.m3+m.m2, m.m7+m.m6, m.m11+m.m10, m.m15+m.m14};
-    f.planes[5] = {m.m3-m.m2, m.m7-m.m6, m.m11-m.m10, m.m15-m.m14};
-
-    for (int i = 0; i < 6; i++) {
-        f.px[i] = f.planes[i].x >= 0;
-        f.py[i] = f.planes[i].y >= 0;
-        f.pz[i] = f.planes[i].z >= 0;
-    }
-
-    return f;
-}
-
-inline bool BoxInFrustum(const BoundingBox& box, const Frustum& f) {
-    const Vector3 bounds[2] = {box.min, box.max};
-
-    for (int i = 0; i < 6; i++) {
-        const Vector4 p = f.planes[i];
-
-        if (p.x * bounds[f.px[i]].x +
-            p.y * bounds[f.py[i]].y +
-            p.z * bounds[f.pz[i]].z +
-            p.w < 0.0f) return false;
-    }
-
-    return true;
-}
 inline Mesh SpawnMeshCube(float width, float height, float length)
 {
     Mesh mesh = { 0 };
@@ -93,44 +55,79 @@ inline Mesh SpawnMeshCube(float width, float height, float length)
 
     return mesh;
 }
-
 inline Mesh SpawnMeshSphere(float radius, int rings, int slices)
 {
-    Mesh mesh = { 0 };
+    Mesh mesh = {};
 
-    if ((rings >= 3) && (slices >= 3))
+    mesh.triangleCount = rings * slices * 2;
+    mesh.vertexCount = mesh.triangleCount * 3;
+    mesh.vertices = (float*)RL_MALLOC(mesh.vertexCount * 3 * sizeof(float));
+
+    float* vertices = mesh.vertices;
+
+    for (int i = 0; i < rings; i++)
     {
-        par_shapes_set_epsilon_degenerate_sphere(0.0);
-        par_shapes_mesh *sphere = par_shapes_create_parametric_sphere(slices, rings);
-        par_shapes_scale(sphere, radius, radius, radius);
+        float phi0 = (float)i / rings * PI;
+        float phi1 = (float)(i + 1) / rings * PI;
 
-        mesh.vertices = (float *)RL_MALLOC(sphere->ntriangles*3*3*sizeof(float));
-        mesh.texcoords = (float *)RL_MALLOC(sphere->ntriangles*3*2*sizeof(float));
-        mesh.normals = (float *)RL_MALLOC(sphere->ntriangles*3*3*sizeof(float));
+        float s0 = sinf(phi0) * radius;
+        float s1 = sinf(phi1) * radius;
+        float z0 = cosf(phi0) * radius;
+        float z1 = cosf(phi1) * radius;
 
-        mesh.vertexCount = sphere->ntriangles*3;
-        mesh.triangleCount = sphere->ntriangles;
+        float cos0 = 1.0f;
+        float sin0 = 0.0f;
 
-        for (int k = 0; k < mesh.vertexCount; k++)
+        for (int j = 0; j < slices; j++)
         {
-            mesh.vertices[k*3] = sphere->points[sphere->triangles[k]*3];
-            mesh.vertices[k*3 + 1] = sphere->points[sphere->triangles[k]*3 + 1];
-            mesh.vertices[k*3 + 2] = sphere->points[sphere->triangles[k]*3 + 2];
+            float theta = (float)(j + 1) / slices * 2.0f * PI;
 
-            mesh.normals[k*3] = sphere->normals[sphere->triangles[k]*3];
-            mesh.normals[k*3 + 1] = sphere->normals[sphere->triangles[k]*3 + 1];
-            mesh.normals[k*3 + 2] = sphere->normals[sphere->triangles[k]*3 + 2];
+            float cos1 = cosf(theta);
+            float sin1 = sinf(theta);
 
-            mesh.texcoords[k*2] = sphere->tcoords[sphere->triangles[k]*2];
-            mesh.texcoords[k*2 + 1] = sphere->tcoords[sphere->triangles[k]*2 + 1];
+            float ax = cos0 * s0;
+            float ay = sin0 * s0;
+
+            float bx = cos1 * s0;
+            float by = sin1 * s0;
+
+            float cx = cos0 * s1;
+            float cy = sin0 * s1;
+
+            float dx = cos1 * s1;
+            float dy = sin1 * s1;
+
+            *vertices++ = cx;
+            *vertices++ = cy;
+            *vertices++ = z1;
+
+            *vertices++ = bx;
+            *vertices++ = by;
+            *vertices++ = z0;
+
+            *vertices++ = ax;
+            *vertices++ = ay;
+            *vertices++ = z0;
+
+            *vertices++ = cx;
+            *vertices++ = cy;
+            *vertices++ = z1;
+
+            *vertices++ = dx;
+            *vertices++ = dy;
+            *vertices++ = z1;
+
+            *vertices++ = bx;
+            *vertices++ = by;
+            *vertices++ = z0;
+
+            cos0 = cos1;
+            sin0 = sin1;
         }
-
-        par_shapes_free_mesh(sphere);
     }
 
     return mesh;
 }
-
 // Generate hemisphere mesh (half sphere, no bottom cap)
 inline Mesh SpawnMeshHemiSphere(float radius, int rings, int slices)
 {
@@ -144,8 +141,6 @@ inline Mesh SpawnMeshHemiSphere(float radius, int rings, int slices)
         par_shapes_scale(sphere, radius, radius, radius);
 
         mesh.vertices = (float *)RL_MALLOC(sphere->ntriangles*3*3*sizeof(float));
-        mesh.texcoords = (float *)RL_MALLOC(sphere->ntriangles*3*2*sizeof(float));
-        mesh.normals = (float *)RL_MALLOC(sphere->ntriangles*3*3*sizeof(float));
 
         mesh.vertexCount = sphere->ntriangles*3;
         mesh.triangleCount = sphere->ntriangles;
@@ -155,13 +150,6 @@ inline Mesh SpawnMeshHemiSphere(float radius, int rings, int slices)
             mesh.vertices[k*3] = sphere->points[sphere->triangles[k]*3];
             mesh.vertices[k*3 + 1] = sphere->points[sphere->triangles[k]*3 + 1];
             mesh.vertices[k*3 + 2] = sphere->points[sphere->triangles[k]*3 + 2];
-
-            mesh.normals[k*3] = sphere->normals[sphere->triangles[k]*3];
-            mesh.normals[k*3 + 1] = sphere->normals[sphere->triangles[k]*3 + 1];
-            mesh.normals[k*3 + 2] = sphere->normals[sphere->triangles[k]*3 + 2];
-
-            mesh.texcoords[k*2] = sphere->tcoords[sphere->triangles[k]*2];
-            mesh.texcoords[k*2 + 1] = sphere->tcoords[sphere->triangles[k]*2 + 1];
         }
 
         par_shapes_free_mesh(sphere);
@@ -198,8 +186,6 @@ inline Mesh SpawnMeshCylinder(float radius, float height, int slices)
         par_shapes_merge_and_free(cylinder, capBottom);
 
         mesh.vertices = (float *)RL_MALLOC(cylinder->ntriangles*3*3*sizeof(float));
-        mesh.texcoords = (float *)RL_MALLOC(cylinder->ntriangles*3*2*sizeof(float));
-        mesh.normals = (float *)RL_MALLOC(cylinder->ntriangles*3*3*sizeof(float));
 
         mesh.vertexCount = cylinder->ntriangles*3;
         mesh.triangleCount = cylinder->ntriangles;
@@ -209,13 +195,6 @@ inline Mesh SpawnMeshCylinder(float radius, float height, int slices)
             mesh.vertices[k*3] = cylinder->points[cylinder->triangles[k]*3];
             mesh.vertices[k*3 + 1] = cylinder->points[cylinder->triangles[k]*3 + 1];
             mesh.vertices[k*3 + 2] = cylinder->points[cylinder->triangles[k]*3 + 2];
-
-            mesh.normals[k*3] = cylinder->normals[cylinder->triangles[k]*3];
-            mesh.normals[k*3 + 1] = cylinder->normals[cylinder->triangles[k]*3 + 1];
-            mesh.normals[k*3 + 2] = cylinder->normals[cylinder->triangles[k]*3 + 2];
-
-            mesh.texcoords[k*2] = cylinder->tcoords[cylinder->triangles[k]*2];
-            mesh.texcoords[k*2 + 1] = cylinder->tcoords[cylinder->triangles[k]*2 + 1];
         }
 
         par_shapes_free_mesh(cylinder);
@@ -227,49 +206,57 @@ inline Mesh SpawnMeshCylinder(float radius, float height, int slices)
 // Generate cone/pyramid mesh
 inline Mesh SpawnMeshCone(float radius, float height, int slices)
 {
-    Mesh mesh = { 0 };
+    Mesh mesh = {};
 
-    if (slices >= 3)
+    if (slices < 3)
+        return mesh;
+
+    mesh.triangleCount = slices * 2;
+    mesh.vertexCount = mesh.triangleCount * 3;
+    mesh.vertices = (float*)RL_MALLOC(mesh.vertexCount * 3 * sizeof(float));
+
+    float* vertices = mesh.vertices;
+
+    float x0 = radius;
+    float z0 = 0.0f;
+
+    for (int i = 0; i < slices; i++)
     {
-        par_shapes_mesh *cone = par_shapes_create_cone(slices, 8);
-        par_shapes_scale(cone, radius, radius, height);
-        par_shapes_rotate(cone, -PI/2.0f, (float[]){ 1, 0, 0 });
-        par_shapes_rotate(cone, PI/2.0f, (float[]){ 0, 1, 0 });
+        float theta = (float)(i + 1) / slices * 2.0f * PI;
 
-        par_shapes_mesh *capBottom = par_shapes_create_disk(radius, slices, (float[]){ 0, 0, 0 }, (float[]){ 0, 0, -1 });
-        capBottom->tcoords = PAR_MALLOC(float, 2*capBottom->npoints);
-        for (int i = 0; i < 2*capBottom->npoints; i++) capBottom->tcoords[i] = 0.95f;
-        par_shapes_rotate(capBottom, PI/2.0f, (float[]){ 1, 0, 0 });
+        float x1 = (i == slices - 1) ? radius : cosf(theta) * radius;
+        float z1 = (i == slices - 1) ? 0.0f : sinf(theta) * radius;
 
-        par_shapes_merge_and_free(cone, capBottom);
+        *vertices++ = x0;
+        *vertices++ = 0.0f;
+        *vertices++ = z0;
 
-        mesh.vertices = (float *)RL_MALLOC(cone->ntriangles*3*3*sizeof(float));
-        mesh.texcoords = (float *)RL_MALLOC(cone->ntriangles*3*2*sizeof(float));
-        mesh.normals = (float *)RL_MALLOC(cone->ntriangles*3*3*sizeof(float));
+        *vertices++ = 0.0f;
+        *vertices++ = height;
+        *vertices++ = 0.0f;
 
-        mesh.vertexCount = cone->ntriangles*3;
-        mesh.triangleCount = cone->ntriangles;
+        *vertices++ = x1;
+        *vertices++ = 0.0f;
+        *vertices++ = z1;
 
-        for (int k = 0; k < mesh.vertexCount; k++)
-        {
-            mesh.vertices[k*3] = cone->points[cone->triangles[k]*3];
-            mesh.vertices[k*3 + 1] = cone->points[cone->triangles[k]*3 + 1];
-            mesh.vertices[k*3 + 2] = cone->points[cone->triangles[k]*3 + 2];
+        *vertices++ = 0.0f;
+        *vertices++ = 0.0f;
+        *vertices++ = 0.0f;
 
-            mesh.normals[k*3] = cone->normals[cone->triangles[k]*3];
-            mesh.normals[k*3 + 1] = cone->normals[cone->triangles[k]*3 + 1];
-            mesh.normals[k*3 + 2] = cone->normals[cone->triangles[k]*3 + 2];
+        *vertices++ = x0;
+        *vertices++ = 0.0f;
+        *vertices++ = z0;
 
-            mesh.texcoords[k*2] = cone->tcoords[cone->triangles[k]*2];
-            mesh.texcoords[k*2 + 1] = cone->tcoords[cone->triangles[k]*2 + 1];
-        }
+        *vertices++ = x1;
+        *vertices++ = 0.0f;
+        *vertices++ = z1;
 
-        par_shapes_free_mesh(cone);
+        x0 = x1;
+        z0 = z1;
     }
 
     return mesh;
 }
-
 inline Mesh SpawnMeshTorus(float radius, float size, int radSeg, int sides)
 {
     Mesh mesh = { 0 };
@@ -283,8 +270,6 @@ inline Mesh SpawnMeshTorus(float radius, float size, int radSeg, int sides)
         par_shapes_scale(torus, size/2, size/2, size/2);
 
         mesh.vertices = (float *)RL_MALLOC(torus->ntriangles*3*3*sizeof(float));
-        mesh.texcoords = (float *)RL_MALLOC(torus->ntriangles*3*2*sizeof(float));
-        mesh.normals = (float *)RL_MALLOC(torus->ntriangles*3*3*sizeof(float));
 
         mesh.vertexCount = torus->ntriangles*3;
         mesh.triangleCount = torus->ntriangles;
@@ -294,13 +279,6 @@ inline Mesh SpawnMeshTorus(float radius, float size, int radSeg, int sides)
             mesh.vertices[k*3] = torus->points[torus->triangles[k]*3];
             mesh.vertices[k*3 + 1] = torus->points[torus->triangles[k]*3 + 1];
             mesh.vertices[k*3 + 2] = torus->points[torus->triangles[k]*3 + 2];
-
-            mesh.normals[k*3] = torus->normals[torus->triangles[k]*3];
-            mesh.normals[k*3 + 1] = torus->normals[torus->triangles[k]*3 + 1];
-            mesh.normals[k*3 + 2] = torus->normals[torus->triangles[k]*3 + 2];
-
-            mesh.texcoords[k*2] = torus->tcoords[torus->triangles[k]*2];
-            mesh.texcoords[k*2 + 1] = torus->tcoords[torus->triangles[k]*2 + 1];
         }
 
         par_shapes_free_mesh(torus);

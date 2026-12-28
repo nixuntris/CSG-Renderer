@@ -188,7 +188,7 @@ class Chunk {
         out.vertexCount = faceCount*3;
         out.triangleCount = faceCount;
         out.vertices = (float*)MemAlloc(faceCount*9*sizeof(float));
-        out.colors = (unsigned char*)MemAlloc(out.vertexCount*4);
+        out.colors = (unsigned char*)MemAlloc(out.vertexCount);
 
         int verticeId = 0;
         int colorId = 0;
@@ -201,8 +201,6 @@ class Chunk {
                     uint8_t mask = faceChecks[idx];
                     if (!mask) continue;
 
-                    Color color = colors[pushedInData[idx]-1];
-                    float voxelDither = float(GetRandomValue(98,100))/100.0f;
                     for (int f = 0; f < 6; f++) {
                         if (mask & (1u << f)) {
                             int v0 = faces[f][0];
@@ -213,18 +211,8 @@ class Chunk {
                                 out.vertices[verticeId++] = (x + 2*corners[v][0] - corners[v0][0]) / res;
                                 out.vertices[verticeId++] = (y + 2*corners[v][1] - corners[v0][1]) / res;
                                 out.vertices[verticeId++] = (z + 2*corners[v][2] - corners[v0][2]) / res;
-                                if (ao & (1u << f)) {
-                                    out.colors[colorId++] = color.r*voxelDither;
-                                    out.colors[colorId++] = color.g*voxelDither;
-                                    out.colors[colorId++] = color.b*voxelDither;
-                                    out.colors[colorId++] = color.a;
-                                }
-                                else {
-                                    out.colors[colorId++] = color.r*0.95*voxelDither;
-                                    out.colors[colorId++] = color.g*0.95*voxelDither;
-                                    out.colors[colorId++] = color.b*0.95*voxelDither;
-                                    out.colors[colorId++] = color.a;
-                                }
+                                out.colors[colorId++] = (pushedInData[idx]+1)*2 + ((ao >> f)&1u);
+                                
                             }
                         }
                     }
@@ -288,7 +276,23 @@ class Chunk {
     void Upload(Shader shader) {
         if (uploaded || mesh.vertexCount == 0) return;
 
+        uint8_t* indices = mesh.colors;
+        mesh.colors = nullptr;
+
         UploadMesh(&mesh, false);
+
+        mesh.colors = indices;
+
+        rlEnableVertexArray(mesh.vaoId);
+
+        mesh.vboId[3] = rlLoadVertexBuffer(indices, mesh.vertexCount, false);
+
+        rlSetVertexAttribute(3, 1, RL_UNSIGNED_BYTE, false, 0, 0);
+        rlEnableVertexAttribute(3);
+
+        rlDisableVertexArray();
+        rlDisableVertexBuffer();
+
         model = LoadModelFromMesh(mesh);
         model.materials[0].shader = shader;
         uploaded = true;
