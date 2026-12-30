@@ -103,7 +103,7 @@ ifeq ($(PLATFORM),PLATFORM_DESKTOP)
     endif
 endif
 
-CFLAGS += -Wall -std=c++17 -D_DEFAULT_SOURCE -Wno-missing-braces -fopenmp -mavx2 -mpopcnt
+CFLAGS += -Wall -std=c++17 -D_DEFAULT_SOURCE -Wno-missing-braces -fopenmp -mavx2 -mfma -mpopcnt -ffast-math
 
 ifeq ($(BUILD_MODE),DEBUG)
     CFLAGS += -g -O3

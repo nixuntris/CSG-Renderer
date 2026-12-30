@@ -6,6 +6,7 @@
 const int mwx = 100;
 const int mwy = 32;
 const int mwz = 100;
+
 const inline static uint64_t NextU64(uint64_t& s)
 {
     s ^= s << 13;

@@ -2,6 +2,8 @@
 #include "Chunk.hpp"
 #include <vector>
 #include <cassert>
+#include <atomic>
+#include <thread>
 void CustomTraceLog(int msgType, const char *text, va_list args) {} //force raylib into STAYING QUIET
 bool raytraceOrRaster = true;
 inline void ImageDrawPixelInlined(Image *dst, int x, int y, Color color)
@@ -35,6 +37,8 @@ inline void DrawTextureFast(Texture2D texture) {
 class RaytraceRenderer {
     public:
     Image image;
+    Vector3 reprojectionPixels[1280*720];
+    uint8_t reprojectionPixelsType[1280*720];
     Texture texture;
     int frame;
     Vector3 directions[1280*720];
@@ -62,16 +66,62 @@ class RaytraceRenderer {
         float scale = tanf(camera.fovy * DEG2RAD * 0.5f);
         float pixelStep = 2.0f * scale / 720.0f;
 
+        
+        const int width = 1280;
+        const int height = 720;
+        float focalLength = height * 0.5f / tanf(camera.fovy * DEG2RAD * 0.5f);
+        frame++;
+        TIMER_START(reproject);
+        bool reprojected[1280*720];
+        memset(reprojected,false,1280*720);
+        
+        for (int x = 0; x < width; x++) {
+            for (int y = 0; y < height; y++) {
+                int src = y*image.width + x;
+                if (reprojected[src] || reprojectionPixels[src].x == -1) continue;
+                Vector3 hit = reprojectionPixels[src];
+                uint8_t type = reprojectionPixelsType[src];
+                reprojectionPixels[src] = {-1,-1,-1};
+
+                while (hit.x != -1 && type != 0) {
+                    Vector3 delta = {
+                        hit.x - (camera.position.x + (mwx << 4)),
+                        hit.y - (camera.position.y + (mwy << 4)),
+                        hit.z - (camera.position.z + (mwz << 4))
+                    };
+
+                    float depth = (delta.x*forward.x + delta.y*forward.y + delta.z*forward.z);
+                    if (depth <= 0) break;
+                    float invDepth = focalLength / depth;
+                    Vector2 newPosition = {
+                        width  * 0.5f + (delta.x*right.x + delta.y*right.y + delta.z*right.z) * invDepth,
+                        height * 0.5f - (delta.x*up.x + delta.y*up.y + delta.z*up.z)    * invDepth
+                    };
+
+                    float nx = roundf(newPosition.x);
+                    float ny = roundf(newPosition.y);
+                    if (!(nx>=0 && nx<width && ny>=0 && ny<height)) break;
+                    int dst = int(ny)*image.width + int(nx);
+                    if (reprojected[dst]) break;
+                    ((unsigned char *)image.data)[dst*3] = colors[type].r;
+                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g;
+                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b;
+                    reprojected[dst] = true;
+                    std::swap(hit, reprojectionPixels[dst]);
+                    std::swap(type, reprojectionPixelsType[dst]);
+                }
+            }
+        }
+        TIMER_END(reproject);
         right = Vector3Scale(right, pixelStep);
         up = Vector3Scale(up, pixelStep);
-        int width = 1280;
-        int height = 720;
-        frame++;
         TIMER_START(ray_traversal);
         for (int x = 0; x < width; x++) {
             for (int y = 0; y < height; y++) {
                 if ((frame+x+y)%2==0) continue;
-                
+                if (reprojected[y*image.width + x]) continue;
+
+                reprojectionPixels[y*image.width + x] = {-1,-1,-1};
                 float px = x - width/2;
                 float py = height/2 - y;
 
@@ -100,15 +150,23 @@ class RaytraceRenderer {
                 ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = 255;
                 
                 Vector3 beginPos = {
-                    camera.position.x + mwx * 16.0f,
-                    camera.position.y + mwy * 16.0f,
-                    camera.position.z + mwz * 16.0f
+                    camera.position.x + float(int(mwx) << 4),
+                    camera.position.y + float(int(mwy) << 4),
+                    camera.position.z + float(int(mwz) << 4)
                 };
                 bool directionCheckX = direction.x > 0;
                 bool directionCheckY = direction.y > 0;
-                bool directionCheckZ =direction.z > 0;
-
-                for (int d = 0; d < 200; d++) {
+                bool directionCheckZ = direction.z > 0;
+                int offsetXChunk = (directionCheckX > 0) << 5;
+                int offsetYChunk = (directionCheckY > 0) << 5;
+                int offsetZChunk = (directionCheckZ > 0) << 5;
+                int offsetXBrick = (directionCheckX > 0) << 3;
+                int offsetYBrick = (directionCheckY > 0) << 3;
+                int offsetZBrick = (directionCheckZ > 0) << 3;
+                float distanceTravelled = 0;
+                while (distanceTravelled<200) {
+                    distanceTravelled++;
+                    
                     beginPos.x += direction.x;
                     beginPos.y += direction.y;
                     beginPos.z += direction.z;
@@ -124,26 +182,26 @@ class RaytraceRenderer {
                     
                     if (!chunk.hasAllocatedData) {
                                         
-                        float tx = ((wX & ~31) + (directionCheckX ? 32 : 0) - beginPos.x) * invDirection.x;
-                        float ty = ((wY & ~31) + (directionCheckY ? 32 : 0) - beginPos.y) * invDirection.y;
-                        float tz = ((wZ & ~31) + (directionCheckZ ? 32 : 0) - beginPos.z) * invDirection.z;
-                        float stepsToSkip = fminf(tx, fminf(ty, tz)) + 0.001f;
-                        d+=int(stepsToSkip);
+                        float tx = ((wX & ~31) + offsetXChunk - beginPos.x) * invDirection.x;
+                        float ty = ((wY & ~31) + offsetYChunk - beginPos.y) * invDirection.y;
+                        float tz = ((wZ & ~31) + offsetZChunk - beginPos.z) * invDirection.z;
+                        float stepsToSkip = std::min(tx, std::min(ty, tz)) + 0.001f;
+                        distanceTravelled+=stepsToSkip;
                             
                         beginPos.x += direction.x*stepsToSkip;
                         beginPos.y += direction.y*stepsToSkip;
                         beginPos.z += direction.z*stepsToSkip;
                         continue;
                     }
-                    int brickId = INDEX((wX%32) >> 3,(wY%32) >> 3,(wZ%32) >> 3,4,4,4);
+                    int brickId = INDEX((wX & 31) >> 3,(wY & 31) >> 3,(wZ & 31) >> 3,4,4,4);
                     if (!(chunk.brickOccupancy[brickId >> 3] & (1u << (brickId & 7)))) {
                                                                 
-                        float tx = ((wX & ~7) + (directionCheckX > 0 ? 8 : 0) - beginPos.x) * invDirection.x;
-                        float ty = ((wY & ~7) + (directionCheckY > 0 ? 8 : 0) - beginPos.y) * invDirection.y;
-                        float tz = ((wZ & ~7) + (directionCheckZ > 0 ? 8 : 0) - beginPos.z) * invDirection.z;
+                        float tx = ((wX & ~7) + offsetXBrick - beginPos.x) * invDirection.x;
+                        float ty = ((wY & ~7) + offsetYBrick - beginPos.y) * invDirection.y;
+                        float tz = ((wZ & ~7) + offsetZBrick - beginPos.z) * invDirection.z;
 
-                        float stepsToSkip = fminf(tx, fminf(ty, tz)) + 0.001f;
-                        d += int(stepsToSkip);
+                        float stepsToSkip = std::min(tx, std::min(ty, tz)) + 0.001f;
+                        distanceTravelled += stepsToSkip;
 
                         beginPos.x += direction.x * stepsToSkip;
                         beginPos.y += direction.y * stepsToSkip;
@@ -151,13 +209,15 @@ class RaytraceRenderer {
                         continue;
                     }
                     int voxelId = (wX & 31) + ((wY & 31) << 5) + ((wZ & 31) << 10);
-                    voxel = (chunk.totalOccupancy[voxelId/32] >> (voxelId%32))&1;
+                    voxel = (chunk.totalOccupancy[voxelId>>5] >> (voxelId%32))&1;
                     if (voxel!=0) {
                         uint8_t vox = chunk.voxels[voxelId];
                         Color color = colors[vox];
                         ((unsigned char *)image.data)[(y*image.width + x)*3] = color.r;
                         ((unsigned char *)image.data)[(y*image.width + x)*3 + 1] = color.g;
                         ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = color.b;
+                        reprojectionPixels[y*image.width + x] = beginPos;
+                        reprojectionPixelsType[y*image.width+x] = vox;
                         break;
                     }
                 }
