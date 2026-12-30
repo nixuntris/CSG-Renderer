@@ -3,24 +3,128 @@
 #include <vector>
 
 void CustomTraceLog(int msgType, const char *text, va_list args) {} //force raylib into STAYING QUIET
+bool raytraceOrRaster = true;
+inline void ImageDrawPixelInlined(Image *dst, int x, int y, Color color)
+{
+    ((unsigned char *)dst->data)[(y*dst->width + x)*3] = color.r;
+    ((unsigned char *)dst->data)[(y*dst->width + x)*3 + 1] = color.g;
+    ((unsigned char *)dst->data)[(y*dst->width + x)*3 + 2] = color.b;
+}
 
-struct Particle {
-    Vector3 velocity;
-    Vector3 position;
-    void Update() {
-        DrawSphere(position,1,BLUE);
+inline void DrawTextureFast(Texture2D texture) {
+    rlSetTexture(texture.id);
+    rlBegin(RL_QUADS);
+
+    rlColor4ub(255,255,255,255);
+
+    rlTexCoord2f(0,0);
+    rlVertex2f(0,0);
+
+    rlTexCoord2f(0,1);
+    rlVertex2f(0,720);
+
+    rlTexCoord2f(1,1);
+    rlVertex2f(1280,720);
+
+    rlTexCoord2f(1,0);
+    rlVertex2f(1280,0);
+
+    rlEnd();
+    rlSetTexture(0);
+}
+class RaytraceRenderer {
+    public:
+    Image image;
+    Texture texture;
+    void Init() {
+        image = GenImageColor(1280,720,WHITE);
+        ImageFormat(&image,PIXELFORMAT_UNCOMPRESSED_R8G8B8);
+        texture = LoadTextureFromImage(image);
     }
-};
+    inline float StepsToChunkEnd(Vector3 pos, Vector3 dir) {
+        float tx = (((int(pos.x) & ~31) + (dir.x > 0 ? 32 : 0)) - pos.x) / dir.x;
+        float ty = (((int(pos.y) & ~31) + (dir.y > 0 ? 32 : 0)) - pos.y) / dir.y;
+        float tz = (((int(pos.z) & ~31) + (dir.z > 0 ? 32 : 0)) - pos.z) / dir.z;
 
-class FluidManager {
-    std::vector<Particle> particles;
-    void Update() {
-        for (auto &t : particles) {
-            t.Update();
+        return fminf(tx, fminf(ty, tz)) + 0.001f;
+    }
+    void Render(Camera camera, World *world) {
+        Vector3 forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+        Vector3 right = Vector3Normalize(Vector3CrossProduct(forward, camera.up));
+        Vector3 up = Vector3CrossProduct(right, forward);
+
+        float scale = tanf(camera.fovy * DEG2RAD * 0.5f);
+        float pixelStep = 2.0f * scale / 720.0f;
+
+        right = Vector3Scale(right, pixelStep);
+        up = Vector3Scale(up, pixelStep);
+        ImageClearBackground(&image,WHITE);
+        int width = 1280;
+        int height = 720;
+        for (int x = 0; x < width; x++) {
+            for (int y = 0; y < height; y++) {
+                float px = x - width/2;
+                float py = height/2 - y;
+
+                Ray ray;
+                ray.position = camera.position;
+                ray.direction = {
+                    forward.x + right.x * px + up.x * py,
+                    forward.y + right.y * px + up.y * py,
+                    forward.z + right.z * px + up.z * py
+                };
+
+                float invLen = 1.0f / sqrtf(
+                    ray.direction.x * ray.direction.x +
+                    ray.direction.y * ray.direction.y +
+                    ray.direction.z * ray.direction.z
+                );
+
+                ray.direction.x *= invLen;
+                ray.direction.y *= invLen;
+                ray.direction.z *= invLen;
+                Vector3 beginPos = {
+                    camera.position.x + mwx * 16.0f,
+                    camera.position.y + mwy * 16.0f,
+                    camera.position.z + mwz * 16.0f
+                };
+                for (int d = 0; d < 200; d++) {
+                    beginPos.x += ray.direction.x;
+                    beginPos.y += ray.direction.y;
+                    beginPos.z += ray.direction.z;
+                    int wX = beginPos.x;
+                    int wY = beginPos.y;
+                    int wZ = beginPos.z;
+                    
+                    uint8_t voxel = 0;
+                                
+                    if (wX >= mwx*32 || wY >= mwy*32 || wZ >= mwz*32 || wX < 0 || wY < 0 || wZ < 0) break;
+
+                    Chunk& chunk = world->chunks[wX >> 5][wY >> 5][wZ >> 5];
+                    
+                    if (!chunk.hasAllocatedData) {
+                        float stepsToSkip = StepsToChunkEnd(beginPos,ray.direction);
+                        d+=int(stepsToSkip);
+                            
+                        beginPos.x += ray.direction.x*stepsToSkip;
+                        beginPos.y += ray.direction.y*stepsToSkip;
+                        beginPos.z += ray.direction.z*stepsToSkip;
+                        continue;
+                    }
+                    voxel = chunk.voxels[(wX & 31) + ((wY & 31) << 5) + ((wZ & 31) << 10)];
+                    Color color = colors[voxel];
+                    if (voxel!=0) {
+                        ((unsigned char *)image.data)[(y*image.width + x)*3] = color.r;
+                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 1] = color.g;
+                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = color.b;
+                        break;
+                    }
+                }
+            }
         }
-    }
-    void AddParticle(Vector3 velocity, Vector3 position) {
-        particles.push_back(Particle{velocity,position});
+        
+        rlUpdateTexture(texture.id, 0, 0, texture.width, texture.height, texture.format, image.data);
+        DrawTextureFast(texture);
     }
 };
 
@@ -32,7 +136,8 @@ class App {
     float t;
     int maxGeneratedChunksInFrame = 8;
     World world;
-    App(int width=1920, int height=1080) {
+    RaytraceRenderer renderer;
+    App(int width=1280, int height=720) {
         InitWindow(width,height,"a");
         this->camera.position = {10,10,10};
         this->camera.target = {0,0,0};
@@ -43,6 +148,7 @@ class App {
         SetTraceLogCallback(CustomTraceLog);
         this->shader = LoadShader("shaders/mesh.vs","shaders/mesh.fs");
         world.Init();
+        renderer.Init();
     }
     void Run() {
         TIMER_START(world_gen);
@@ -240,73 +346,79 @@ class App {
             UpdateCamera(&camera,CAMERA_FREE);
             std::vector<Vector3> chunkGenerationIds;
             chunkGenerationIds.reserve(maxGeneratedChunksInFrame);
-            if (viewRenderWires) rlEnableWireMode();
-            BeginMode3D(camera);
-            for (auto t : chunksWithMesh) {
-                int x = t.x;
-                int y = t.y;
-                int z = t.z;
-                Vector3 position = {
-                    (t.x - mwx*0.5f)*4.0f,
-                    (t.y - mwy*0.5f)*4.0f,
-                    (t.z - mwz*0.5f)*4.0f
-                };
-                float dist = Vector3Distance(position,camera.position);
-                int lodLevel = 1;
-                if (dist>60) lodLevel = 4;
-                if (dist>40) lodLevel = 2;
-                if (world.chunks[x][y][z].storedMesh==lodLevel) {
-                    if (world.chunks[x][y][z].uploaded) DrawModel(world.chunks[x][y][z].model, position, lodLevel, WHITE);
-                }
-                else {
-                    if (chunkGenerationIds.size()<maxGeneratedChunksInFrame) chunkGenerationIds.push_back(t);
-                }
-            }
-            chunkGenerationIds.shrink_to_fit();
-            if (chunkGenerationIds.size()!=0) {
-                //unload and upload are cheap eitherway, so idgaf about reporting them, it's like 8 chunks
-                for (auto t : chunkGenerationIds) {
-                    world.chunks[(int)t.x][(int)t.y][(int)t.z].Unload();    
-                }
-
-                TIMER_START(meshing);
-                for (auto t : chunkGenerationIds) {
+            if (raytraceOrRaster) {
+                BeginMode3D(camera);
+                if (viewRenderWires) rlEnableWireMode();
+                for (auto t : chunksWithMesh) {
                     int x = t.x;
                     int y = t.y;
                     int z = t.z;
-                    
                     Vector3 position = {
-                        (t.x - mwx*0.5f)*4.0f,
-                        (t.y - mwy*0.5f)*4.0f,
-                        (t.z - mwz*0.5f)*4.0f
+                        (t.x - mwx*0.5f)*32.0f,
+                        (t.y - mwy*0.5f)*32.0f,
+                        (t.z - mwz*0.5f)*32.0f
                     };
                     float dist = Vector3Distance(position,camera.position);
                     int lodLevel = 1;
-                    if (dist>60) lodLevel = 4;
-                    if (dist>40) lodLevel = 2;
-    
-                    world.chunks[x][y][z].GenMesh(
-                        x > 0     ? world.chunks[x-1][y][z].occupancyMaskRight  : 0,
-                        x < mwx-1 ? world.chunks[x+1][y][z].occupancyMaskLeft   : 0,
-                        y > 0     ? world.chunks[x][y-1][z].occupancyMaskTop    : 0,
-                        y < mwy-1 ? world.chunks[x][y+1][z].occupancyMaskBottom : 0,
-                        z > 0     ? world.chunks[x][y][z-1].occupancyMaskFront  : 0,
-                        z < mwz-1 ? world.chunks[x][y][z+1].occupancyMaskBack   : 0,
-                        8.0f,
-                        lodLevel
-                    );
+                    if (dist>60*8) lodLevel = 4;
+                    if (dist>40*8) lodLevel = 2;
+                    if (world.chunks[x][y][z].storedMesh==lodLevel) {
+                        if (world.chunks[x][y][z].uploaded) DrawModel(world.chunks[x][y][z].model, {position.x,position.y,position.z}, lodLevel*8, WHITE);
+                    }
+                    else {
+                        if (chunkGenerationIds.size()<maxGeneratedChunksInFrame) chunkGenerationIds.push_back(t);
+                    }
                 }
-                TIMER_END(meshing);
-                for (auto t : chunkGenerationIds) {
-                    world.chunks[(int)t.x][(int)t.y][(int)t.z].Upload(shader);    
-                }
-            }
-            if (viewRenderWires) rlDisableWireMode();
-            EndMode3D();
+                chunkGenerationIds.shrink_to_fit();
+                if (chunkGenerationIds.size()!=0) {
+                    //unload and upload are cheap eitherway, so idgaf about reporting them, it's like 8 chunks
+                    for (auto t : chunkGenerationIds) {
+                        world.chunks[(int)t.x][(int)t.y][(int)t.z].Unload();    
+                    }
 
+                    TIMER_START(meshing);
+                    for (auto t : chunkGenerationIds) {
+                        int x = t.x;
+                        int y = t.y;
+                        int z = t.z;
+                        
+                        Vector3 position = {
+                            (t.x - mwx*0.5f)*32.0f,
+                            (t.y - mwy*0.5f)*32.0f,
+                            (t.z - mwz*0.5f)*32.0f
+                        };
+                        float dist = Vector3Distance(position,camera.position);
+                        int lodLevel = 1;
+                        if (dist>60*8) lodLevel = 4;
+                        if (dist>40*8) lodLevel = 2;
+        
+                        world.chunks[x][y][z].GenMesh(
+                            x > 0     ? world.chunks[x-1][y][z].occupancyMaskRight  : 0,
+                            x < mwx-1 ? world.chunks[x+1][y][z].occupancyMaskLeft   : 0,
+                            y > 0     ? world.chunks[x][y-1][z].occupancyMaskTop    : 0,
+                            y < mwy-1 ? world.chunks[x][y+1][z].occupancyMaskBottom : 0,
+                            z > 0     ? world.chunks[x][y][z-1].occupancyMaskFront  : 0,
+                            z < mwz-1 ? world.chunks[x][y][z+1].occupancyMaskBack   : 0,
+                            8.0f,
+                            lodLevel
+                        );
+                    }
+                    TIMER_END(meshing);
+                    for (auto t : chunkGenerationIds) {
+                        world.chunks[(int)t.x][(int)t.y][(int)t.z].Upload(shader);    
+                    }
+                }
+                if (viewRenderWires) rlDisableWireMode();
+                EndMode3D();
+            }
+            else {
+                renderer.Render(camera,&world);
+            }
+            if (IsKeyPressed(KEY_C)) {
+                raytraceOrRaster = !raytraceOrRaster;
+            }
             if (IsKeyPressed(KEY_F))
                 viewRenderWires = !viewRenderWires;
-       //     DrawRectangle(0,0,100,50,{16,16,16,255});
             DrawFPS(0,0);
             EndDrawing();
         }
