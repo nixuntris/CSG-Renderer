@@ -1,7 +1,7 @@
 #include "CSGNode.hpp"
 #include "Chunk.hpp"
 #include <vector>
-
+#include <cassert>
 void CustomTraceLog(int msgType, const char *text, va_list args) {} //force raylib into STAYING QUIET
 bool raytraceOrRaster = true;
 inline void ImageDrawPixelInlined(Image *dst, int x, int y, Color color)
@@ -36,15 +36,21 @@ class RaytraceRenderer {
     public:
     Image image;
     Texture texture;
+    int frame;
+    Vector3 directions[1280*720];
+    Vector3 invDirections[1280*720];
     void Init() {
         image = GenImageColor(1280,720,WHITE);
         ImageFormat(&image,PIXELFORMAT_UNCOMPRESSED_R8G8B8);
         texture = LoadTextureFromImage(image);
+        frame = 0;
     }
-    inline float StepsToChunkEnd(Vector3 pos, Vector3 dir) {
-        float tx = (((int(pos.x) & ~31) + (dir.x > 0 ? 32 : 0)) - pos.x) / dir.x;
-        float ty = (((int(pos.y) & ~31) + (dir.y > 0 ? 32 : 0)) - pos.y) / dir.y;
-        float tz = (((int(pos.z) & ~31) + (dir.z > 0 ? 32 : 0)) - pos.z) / dir.z;
+    inline static float StepsToChunkEnd(Vector3 pos, Vector3 dir, int size) {
+        int mask = ~(size - 1);
+
+        float tx = (((int)floorf(pos.x) & mask) + (dir.x > 0 ? size : 0) - pos.x) / dir.x;
+        float ty = (((int)floorf(pos.y) & mask) + (dir.y > 0 ? size : 0) - pos.y) / dir.y;
+        float tz = (((int)floorf(pos.z) & mask) + (dir.z > 0 ? size : 0) - pos.z) / dir.z;
 
         return fminf(tx, fminf(ty, tz)) + 0.001f;
     }
@@ -58,40 +64,54 @@ class RaytraceRenderer {
 
         right = Vector3Scale(right, pixelStep);
         up = Vector3Scale(up, pixelStep);
-        ImageClearBackground(&image,WHITE);
         int width = 1280;
         int height = 720;
+        frame++;
+        TIMER_START(ray_traversal);
         for (int x = 0; x < width; x++) {
             for (int y = 0; y < height; y++) {
+                if ((frame+x+y)%2==0) continue;
+                
                 float px = x - width/2;
                 float py = height/2 - y;
 
-                Ray ray;
-                ray.position = camera.position;
-                ray.direction = {
+                Vector3 direction = {
                     forward.x + right.x * px + up.x * py,
                     forward.y + right.y * px + up.y * py,
                     forward.z + right.z * px + up.z * py
                 };
 
                 float invLen = 1.0f / sqrtf(
-                    ray.direction.x * ray.direction.x +
-                    ray.direction.y * ray.direction.y +
-                    ray.direction.z * ray.direction.z
+                    direction.x * direction.x +
+                    direction.y * direction.y +
+                    direction.z * direction.z
                 );
 
-                ray.direction.x *= invLen;
-                ray.direction.y *= invLen;
-                ray.direction.z *= invLen;
+                direction.x *= invLen;
+                direction.y *= invLen;
+                direction.z *= invLen;
+                Vector3 invDirection = {
+                    1 / direction.x,
+                    1 / direction.y,
+                    1 / direction.z
+                };
+                ((unsigned char *)image.data)[(y*image.width + x)*3] = 255;
+                ((unsigned char *)image.data)[(y*image.width + x)*3 + 1] = 255;
+                ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = 255;
+                
                 Vector3 beginPos = {
                     camera.position.x + mwx * 16.0f,
                     camera.position.y + mwy * 16.0f,
                     camera.position.z + mwz * 16.0f
                 };
+                bool directionCheckX = direction.x > 0;
+                bool directionCheckY = direction.y > 0;
+                bool directionCheckZ =direction.z > 0;
+
                 for (int d = 0; d < 200; d++) {
-                    beginPos.x += ray.direction.x;
-                    beginPos.y += ray.direction.y;
-                    beginPos.z += ray.direction.z;
+                    beginPos.x += direction.x;
+                    beginPos.y += direction.y;
+                    beginPos.z += direction.z;
                     int wX = beginPos.x;
                     int wY = beginPos.y;
                     int wZ = beginPos.z;
@@ -103,17 +123,38 @@ class RaytraceRenderer {
                     Chunk& chunk = world->chunks[wX >> 5][wY >> 5][wZ >> 5];
                     
                     if (!chunk.hasAllocatedData) {
-                        float stepsToSkip = StepsToChunkEnd(beginPos,ray.direction);
+                                        
+                        float tx = ((wX & ~31) + (directionCheckX ? 32 : 0) - beginPos.x) * invDirection.x;
+                        float ty = ((wY & ~31) + (directionCheckY ? 32 : 0) - beginPos.y) * invDirection.y;
+                        float tz = ((wZ & ~31) + (directionCheckZ ? 32 : 0) - beginPos.z) * invDirection.z;
+                        float stepsToSkip = fminf(tx, fminf(ty, tz)) + 0.001f;
                         d+=int(stepsToSkip);
                             
-                        beginPos.x += ray.direction.x*stepsToSkip;
-                        beginPos.y += ray.direction.y*stepsToSkip;
-                        beginPos.z += ray.direction.z*stepsToSkip;
+                        beginPos.x += direction.x*stepsToSkip;
+                        beginPos.y += direction.y*stepsToSkip;
+                        beginPos.z += direction.z*stepsToSkip;
                         continue;
                     }
-                    voxel = chunk.voxels[(wX & 31) + ((wY & 31) << 5) + ((wZ & 31) << 10)];
-                    Color color = colors[voxel];
+                    int brickId = INDEX((wX%32) >> 3,(wY%32) >> 3,(wZ%32) >> 3,4,4,4);
+                    if (!(chunk.brickOccupancy[brickId >> 3] & (1u << (brickId & 7)))) {
+                                                                
+                        float tx = ((wX & ~7) + (directionCheckX > 0 ? 8 : 0) - beginPos.x) * invDirection.x;
+                        float ty = ((wY & ~7) + (directionCheckY > 0 ? 8 : 0) - beginPos.y) * invDirection.y;
+                        float tz = ((wZ & ~7) + (directionCheckZ > 0 ? 8 : 0) - beginPos.z) * invDirection.z;
+
+                        float stepsToSkip = fminf(tx, fminf(ty, tz)) + 0.001f;
+                        d += int(stepsToSkip);
+
+                        beginPos.x += direction.x * stepsToSkip;
+                        beginPos.y += direction.y * stepsToSkip;
+                        beginPos.z += direction.z * stepsToSkip;
+                        continue;
+                    }
+                    int voxelId = (wX & 31) + ((wY & 31) << 5) + ((wZ & 31) << 10);
+                    voxel = (chunk.totalOccupancy[voxelId/32] >> (voxelId%32))&1;
                     if (voxel!=0) {
+                        uint8_t vox = chunk.voxels[voxelId];
+                        Color color = colors[vox];
                         ((unsigned char *)image.data)[(y*image.width + x)*3] = color.r;
                         ((unsigned char *)image.data)[(y*image.width + x)*3 + 1] = color.g;
                         ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = color.b;
@@ -122,7 +163,7 @@ class RaytraceRenderer {
                 }
             }
         }
-        
+        TIMER_END(ray_traversal);
         rlUpdateTexture(texture.id, 0, 0, texture.width, texture.height, texture.format, image.data);
         DrawTextureFast(texture);
     }

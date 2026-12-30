@@ -27,11 +27,11 @@ const inline static int GetRandomValueStreamlinedFast(int min, int max)
     return min + (int)(r % range);
 }
 #define INDEX(x, y, z, width, height, depth) ((x) + (y) * (width) + (z) * (width) * (height))
-const int corners[8][3] = {
+inline constexpr int corners[8][3] = {
     {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
     {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
 };
-const int faces[6][3] = {
+inline constexpr int faces[6][3] = {
     {1,2,5}, // +X
     {0,4,3}, // -X
     {3,7,2}, // +Y
@@ -39,7 +39,7 @@ const int faces[6][3] = {
     {4,5,7}, // +Z
     {0,3,1}  // -Z
 };
-const int directions[6][3] = {
+inline constexpr int directions[6][3] = {
     {0,0,-1},
     {0,0,1},
     {-1,0,0}, 
@@ -47,7 +47,7 @@ const int directions[6][3] = {
     {0,-1,0}, 
     {0,1,0}
 };
-const Color colors[256] = {
+inline constexpr Color colors[256] = {
     GRAY,
     BROWN,
     GREEN,
@@ -112,6 +112,8 @@ class Chunk {
     uint32_t occupancyMaskBack; // Z-
     uint32_t occupancyMaskFront; // Z+
     bool uploaded = false;
+    uint32_t *totalOccupancy;
+    uint8_t *brickOccupancy; //4 times smaller
     void Allocate() {
         if (hasAllocatedData) return;
         voxels = (uint8_t*)MemAlloc(32*32*32);
@@ -308,7 +310,30 @@ class Chunk {
         occupancyMaskFront = 0;
 
         if (!hasAllocatedData) return;
+        totalOccupancy = (uint32_t*)MemAlloc(32*32*sizeof(uint32_t));
+        memset(totalOccupancy,0,32*32*sizeof(uint32_t));
+        for (int x = 0; x < 32; x++) {
+            for (int z = 0; z < 32; z++) {
+                for (int y = 0; y < 32; y++) {
+                    int i = INDEX(x,y,z,32,32,32);
+                    if (voxels[i]!=0) totalOccupancy[i/32] |= 1 << (i%32);
 
+                }
+            }
+        }
+        brickOccupancy = (uint8_t*)MemAlloc(8);
+        memset(brickOccupancy, 0, 8);
+
+        for (int z = 0; z < 32; z++) {
+            for (int y = 0; y < 32; y++) {
+                for (int x = 0; x < 32; x++) {
+                    if (!voxels[INDEX(x,y,z,32,32,32)]) continue;
+
+                    int brick = INDEX(x >> 3,y >> 3,z >> 3,4,4,4);
+                    brickOccupancy[brick >> 3] |= 1u << (brick & 7);
+                }
+            }
+        }
         uint8_t firstvoxel = voxels[0];
         bool uniform = true;
 
