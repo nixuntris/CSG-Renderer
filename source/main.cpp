@@ -34,6 +34,10 @@ inline void DrawTextureFast(Texture2D texture) {
     rlEnd();
     rlSetTexture(0);
 }
+const float renderScale = 1;
+const int width = 1280;
+const int height = 720;
+float focalLength = height * 0.5f / tanf(90 * DEG2RAD * 0.5f);
 class RaytraceRenderer {
     public:
     Image image;
@@ -43,6 +47,8 @@ class RaytraceRenderer {
     int frame;
     Vector3 directions[1280*720];
     Vector3 invDirections[1280*720];
+    bool reprojected[1280*720];
+    Camera oldCamera;
     void Init() {
         image = GenImageColor(1280,720,WHITE);
         ImageFormat(&image,PIXELFORMAT_UNCOMPRESSED_R8G8B8);
@@ -58,32 +64,148 @@ class RaytraceRenderer {
 
         return fminf(tx, fminf(ty, tz)) + 0.001f;
     }
-    void Render(Camera camera, World *world) {
-        Vector3 forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
-        Vector3 right = Vector3Normalize(Vector3CrossProduct(forward, camera.up));
-        Vector3 up = Vector3CrossProduct(right, forward);
-
-        float scale = tanf(camera.fovy * DEG2RAD * 0.5f);
-        float pixelStep = 2.0f * scale / 720.0f;
-
-        
-        const int width = 1280;
-        const int height = 720;
-        float focalLength = height * 0.5f / tanf(camera.fovy * DEG2RAD * 0.5f);
-        frame++;
+    void HorizontalReprojection(Camera camera, float amount, Vector3 forward) {
         TIMER_START(reproject);
-        bool reprojected[1280*720];
+
+        memset(reprojected, false, 1280*720);
+
+        const float offset = amount * focalLength;
+
+        const Vector3 origin = {
+            camera.position.x + (mwx << 4),
+            camera.position.y + (mwy << 4),
+            camera.position.z + (mwz << 4)
+        };
+
+        int start, end, step;
+        if (amount > 0) {
+            start = 0;
+            end = width * renderScale;
+            step = 1;
+        } else {
+            start = width * renderScale - 1;
+            end = -1;
+            step = -1;
+        }
+
+        for (int y = 0; y < height*renderScale; y++) {
+            for (int x = start; x != end; x += step) {
+                if ((x+y+frame-1)%2 == 0) continue;
+
+                int src = y * image.width + x;
+
+                Vector3 hit = reprojectionPixels[src];
+                if (hit.x == -1) continue;
+
+                uint8_t type = reprojectionPixelsType[src];
+                reprojectionPixels[src] = {-1,-1,-1};
+
+                if (type == 0) continue;
+
+                float depth =
+                    (hit.x - origin.x) * forward.x +
+                    (hit.y - origin.y) * forward.y +
+                    (hit.z - origin.z) * forward.z;
+
+                if (depth <= 0) continue;
+
+                int offsetX = (int)floorf(x - offset / depth + 0.5f);
+                if ((unsigned)offsetX >= (unsigned)width*renderScale) continue;
+
+                int dst = y * image.width + offsetX;
+
+                if (reprojected[dst]) continue;
+                ((unsigned char *)image.data)[dst*3] = colors[type].r;    
+                ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g;
+                ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b; 
+                reprojected[dst] = true;
+                reprojectionPixels[dst] = hit;
+                reprojectionPixelsType[dst] = type;
+            }
+        }
+
+        TIMER_END(reproject);
+    }
+    void VerticalReprojection(Camera camera, float amount, Vector3 forward) {
+        TIMER_START(reproject);
+
+        memset(reprojected, false, 1280*720);
+
+        const float offset = amount * focalLength;
+
+        const Vector3 origin = {
+            camera.position.x + (mwx << 4),
+            camera.position.y + (mwy << 4),
+            camera.position.z + (mwz << 4)
+        };
+
+        int start, end, step;
+        if (amount > 0) {
+            start = 0;
+            end = height * renderScale;
+            step = 1;
+        } else {
+            start = height * renderScale - 1;
+            end = -1;
+            step = -1;
+        }
+
+        for (int x = 0; x < width * renderScale; x++) {
+            for (int y = start; y != end; y += step) {
+                if ((x + y + frame - 1) % 2 == 0) continue;
+
+                int src = y * image.width + x;
+
+                Vector3 hit = reprojectionPixels[src];
+                if (hit.x == -1) continue;
+
+                uint8_t type = reprojectionPixelsType[src];
+                reprojectionPixels[src] = {-1, -1, -1};
+
+                if (type == 0) continue;
+
+                float depth =
+                    (hit.x - origin.x) * forward.x +
+                    (hit.y - origin.y) * forward.y +
+                    (hit.z - origin.z) * forward.z;
+
+                if (depth <= 0) continue;
+
+                int offsetY = (int)floorf(y - offset / depth + 0.5f);
+                if ((unsigned)offsetY >= (unsigned)height * renderScale) continue;
+
+                int dst = offsetY * image.width + x;
+
+                if (reprojected[dst]) continue;
+
+                ((unsigned char *)image.data)[dst*3] = colors[type].r;    
+                ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g;
+                ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b;
+                reprojected[dst] = true;
+                reprojectionPixels[dst] = hit;
+                reprojectionPixelsType[dst] = type;
+            }
+        }
+
+        TIMER_END(reproject);
+    }
+    void DiagonalReprojection(Camera camera, Vector3 forward, Vector3 right, Vector3 up) {
+
+    }
+    void GeneralReprojection(Camera camera, Vector3 forward, Vector3 right, Vector3 up) { //worth to call when combining because it will be fasterish and correct
+         
+        TIMER_START(reproject);
         memset(reprojected,false,1280*720);
-        
-        for (int x = 0; x < width; x++) {
-            for (int y = 0; y < height; y++) {
+        for (int y = 0; y < height*renderScale; y++) {
+            for (int x = 0; x < width*renderScale; x++) {
                 int src = y*image.width + x;
+                if ((src+frame-1)%2==0) continue;
                 if (reprojected[src] || reprojectionPixels[src].x == -1) continue;
                 Vector3 hit = reprojectionPixels[src];
                 uint8_t type = reprojectionPixelsType[src];
                 reprojectionPixels[src] = {-1,-1,-1};
 
-                while (hit.x != -1 && type != 0) {
+                if (hit.x != -1 && type != 0) {
                     Vector3 delta = {
                         hit.x - (camera.position.x + (mwx << 4)),
                         hit.y - (camera.position.y + (mwy << 4)),
@@ -91,40 +213,39 @@ class RaytraceRenderer {
                     };
 
                     float depth = (delta.x*forward.x + delta.y*forward.y + delta.z*forward.z);
-                    if (depth <= 0) break;
+                    if (depth <= 0) continue;
                     float invDepth = focalLength / depth;
                     Vector2 newPosition = {
                         width  * 0.5f + (delta.x*right.x + delta.y*right.y + delta.z*right.z) * invDepth,
                         height * 0.5f - (delta.x*up.x + delta.y*up.y + delta.z*up.z)    * invDepth
                     };
 
-                    float nx = roundf(newPosition.x);
-                    float ny = roundf(newPosition.y);
-                    if (!(nx>=0 && nx<width && ny>=0 && ny<height)) break;
+                    float nx = floor(newPosition.x);
+                    float ny = floor(newPosition.y);
+                    if (!(nx>=0 && nx<width*renderScale && ny>=0 && ny<height*renderScale)) continue;
                     int dst = int(ny)*image.width + int(nx);
-                    if (reprojected[dst]) break;
+                    if (reprojected[dst]) continue;
                     ((unsigned char *)image.data)[dst*3] = colors[type].r;
                     ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g;
                     ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b;
                     reprojected[dst] = true;
-                    std::swap(hit, reprojectionPixels[dst]);
-                    std::swap(type, reprojectionPixelsType[dst]);
+                    reprojectionPixels[dst] = hit;
+                    reprojectionPixelsType[dst] = type;
                 }
             }
         }
         TIMER_END(reproject);
-        right = Vector3Scale(right, pixelStep);
-        up = Vector3Scale(up, pixelStep);
-        TIMER_START(ray_traversal);
-        for (int x = 0; x < width; x++) {
-            for (int y = 0; y < height; y++) {
+    }
+    void CalculateDirections(Vector3 forward, Vector3 right, Vector3 up) {
+        TIMER_START(direction_calculation);
+        for (int y = 0; y < height*renderScale; y++) {
+            for (int x = 0; x < width*renderScale; x++) {
                 if ((frame+x+y)%2==0) continue;
                 if (reprojected[y*image.width + x]) continue;
-
-                reprojectionPixels[y*image.width + x] = {-1,-1,-1};
+               
                 float px = x - width/2;
                 float py = height/2 - y;
-
+                
                 Vector3 direction = {
                     forward.x + right.x * px + up.x * py,
                     forward.y + right.y * px + up.y * py,
@@ -145,6 +266,24 @@ class RaytraceRenderer {
                     1 / direction.y,
                     1 / direction.z
                 };
+                directions[y*image.width+x] = direction;
+                invDirections[y*image.width+x] = invDirection;
+                
+            }
+        }
+        TIMER_END(direction_calculation);
+    }
+    void RenderRays(Camera camera, World *world) {
+        TIMER_START(ray_traversal);
+        for (int x = 0; x < width*renderScale; x++) {
+            for (int y = 0; y < height*renderScale; y++) {
+                if ((frame+x+y)%2==0) continue;
+                if (reprojected[y*image.width + x]) continue;
+                Vector3 direction = directions[y*image.width+x];
+                Vector3 invDirection = invDirections[y*image.width+x];
+                
+                reprojectionPixels[y*image.width + x] = {-1,-1,-1};
+                
                 ((unsigned char *)image.data)[(y*image.width + x)*3] = 255;
                 ((unsigned char *)image.data)[(y*image.width + x)*3 + 1] = 255;
                 ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = 255;
@@ -164,7 +303,7 @@ class RaytraceRenderer {
                 int offsetYBrick = (directionCheckY > 0) << 3;
                 int offsetZBrick = (directionCheckZ > 0) << 3;
                 float distanceTravelled = 0;
-                while (distanceTravelled<200) {
+                while (distanceTravelled<400) {
                     distanceTravelled++;
                     
                     beginPos.x += direction.x;
@@ -224,8 +363,61 @@ class RaytraceRenderer {
             }
         }
         TIMER_END(ray_traversal);
+    }
+    void Render(Camera camera, World *world) {
+        TIMER_START(misc_calc);
+        Vector3 forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+        Vector3 right = Vector3Normalize(Vector3CrossProduct(forward, camera.up));
+        Vector3 up = Vector3CrossProduct(right, forward);
+
+        float scale = tanf(camera.fovy * DEG2RAD * 0.5f);
+        float pixelStep = 2.0f * scale / 720.0f;
+        Vector3 movement = Vector3Subtract(camera.position, oldCamera.position);
+
+        Vector3 oldDirection = Vector3Subtract(oldCamera.target, oldCamera.position);
+        Vector3 newDirection = Vector3Subtract(camera.target, camera.position);
+
+        constexpr float epsilon = 0.00001f;
+
+        bool rotated = Vector3DistanceSqr(oldDirection, newDirection) > epsilon*epsilon ||
+                    Vector3DistanceSqr(camera.up, oldCamera.up) > epsilon*epsilon;
+
+        float dx = Vector3DotProduct(movement, right);
+        float dy = Vector3DotProduct(movement, up);
+        float dz = Vector3DotProduct(movement, forward);
+
+        bool cameraMoved = rotated || Vector3LengthSqr(movement) > epsilon*epsilon;
+
+        bool horizontalOnly = !rotated && fabsf(dy) < epsilon && fabsf(dz) < epsilon;
+
+        bool verticalOnly   = !rotated && fabsf(dx) < epsilon && fabsf(dz) < epsilon;
+
+        frame++;
+        TIMER_END(misc_calc);
+       
+        if (horizontalOnly && fabsf(dx) > epsilon)
+            HorizontalReprojection(camera, dx, forward);
+        else if (verticalOnly && fabsf(dy) > epsilon)
+            VerticalReprojection(camera, dy, forward);
+        else if (cameraMoved)
+            GeneralReprojection(camera, forward, right, up);
+        right = Vector3Scale(right, pixelStep);
+        up = Vector3Scale(up, pixelStep);
+        if (cameraMoved) {
+            CalculateDirections(forward,right,up);
+            RenderRays(camera,world);
+        }
         rlUpdateTexture(texture.id, 0, 0, texture.width, texture.height, texture.format, image.data);
-        DrawTextureFast(texture);
+        DrawTexturePro(
+            texture,
+            {0, 0, width * renderScale, height * renderScale},
+            {0, 0, (float)width, (float)height},
+            {0, 0},
+            0.0f,
+            WHITE
+        );
+        SetTextureFilter(texture, TEXTURE_FILTER_BILINEAR);
+        oldCamera = camera;
     }
 };
 
