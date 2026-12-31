@@ -38,6 +38,10 @@ const float renderScale = 1;
 const int width = 1280;
 const int height = 720;
 float focalLength = height * 0.5f / tanf(90 * DEG2RAD * 0.5f);
+struct Voxel {
+    float lightValue;
+    bool activated=false;
+};
 class RaytraceRenderer {
     public:
     Image image;
@@ -49,11 +53,13 @@ class RaytraceRenderer {
     Vector3 invDirections[1280*720];
     bool reprojected[1280*720];
     Camera oldCamera;
+    HashMap voxelLightHashMap;
     void Init() {
         image = GenImageColor(1280,720,WHITE);
         ImageFormat(&image,PIXELFORMAT_UNCOMPRESSED_R8G8B8);
         texture = LoadTextureFromImage(image);
         frame = 0;
+        voxelLightHashMap.Init();
     }
     inline static float StepsToChunkEnd(Vector3 pos, Vector3 dir, int size) {
         int mask = ~(size - 1);
@@ -115,9 +121,14 @@ class RaytraceRenderer {
                 int dst = y * image.width + offsetX;
 
                 if (reprojected[dst]) continue;
-                ((unsigned char *)image.data)[dst*3] = colors[type].r;    
-                ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g;
-                ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b; 
+                    float val = 1;
+                    int id = INDEX(floor(hit.x),floor(hit.y),floor(hit.z),mwx*32,mwy*32,mwz*32);
+                    
+                    if (voxelLightHashMap.FindValue(hit.x,hit.y,hit.z))
+                        val = voxelLightHashMap.GetValue(hit.x,hit.y,hit.z);
+                    ((unsigned char *)image.data)[dst*3] = colors[type].r*val;
+                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g*val;
+                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b*val;
                 reprojected[dst] = true;
                 reprojectionPixels[dst] = hit;
                 reprojectionPixelsType[dst] = type;
@@ -177,10 +188,14 @@ class RaytraceRenderer {
                 int dst = offsetY * image.width + x;
 
                 if (reprojected[dst]) continue;
-
-                ((unsigned char *)image.data)[dst*3] = colors[type].r;    
-                ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g;
-                ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b;
+                    float val = 1;
+                    int id = INDEX(floor(hit.x),floor(hit.y),floor(hit.z),mwx*32,mwy*32,mwz*32);
+                    
+                    if (voxelLightHashMap.FindValue(hit.x,hit.y,hit.z))
+                        val = voxelLightHashMap.GetValue(hit.x,hit.y,hit.z);
+                    ((unsigned char *)image.data)[dst*3] = colors[type].r*val;
+                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g*val;
+                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b*val;
                 reprojected[dst] = true;
                 reprojectionPixels[dst] = hit;
                 reprojectionPixelsType[dst] = type;
@@ -225,9 +240,14 @@ class RaytraceRenderer {
                     if (!(nx>=0 && nx<width*renderScale && ny>=0 && ny<height*renderScale)) continue;
                     int dst = int(ny)*image.width + int(nx);
                     if (reprojected[dst]) continue;
-                    ((unsigned char *)image.data)[dst*3] = colors[type].r;
-                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g;
-                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b;
+                    float val = 1;
+                    int id = INDEX(floor(hit.x),floor(hit.y),floor(hit.z),mwx*32,mwy*32,mwz*32);
+                    
+                    if (voxelLightHashMap.FindValue(hit.x,hit.y,hit.z))
+                        val = voxelLightHashMap.GetValue(hit.x,hit.y,hit.z);
+                    ((unsigned char *)image.data)[dst*3] = colors[type].r*val;
+                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g*val;
+                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b*val;
                     reprojected[dst] = true;
                     reprojectionPixels[dst] = hit;
                     reprojectionPixelsType[dst] = type;
@@ -274,6 +294,7 @@ class RaytraceRenderer {
         TIMER_END(direction_calculation);
     }
     void RenderRays(Camera camera, World *world) {
+            
         TIMER_START(ray_traversal);
         for (int x = 0; x < width*renderScale; x++) {
             for (int y = 0; y < height*renderScale; y++) {
@@ -282,6 +303,7 @@ class RaytraceRenderer {
                 Vector3 direction = directions[y*image.width+x];
                 Vector3 invDirection = invDirections[y*image.width+x];
                 
+                reprojectionPixelsType[y*image.width+x] = 0;
                 reprojectionPixels[y*image.width + x] = {-1,-1,-1};
                 
                 ((unsigned char *)image.data)[(y*image.width + x)*3] = 255;
@@ -352,11 +374,24 @@ class RaytraceRenderer {
                     if (voxel!=0) {
                         uint8_t vox = chunk.voxels[voxelId];
                         Color color = colors[vox];
-                        ((unsigned char *)image.data)[(y*image.width + x)*3] = color.r;
-                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 1] = color.g;
-                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = color.b;
+                        int id = INDEX(wX,wY,wZ,mwx*32,mwy*32,mwz*32);
+                        float val= 0;
+                        if (voxelLightHashMap.FindValue(wX,wY,wZ)) {
+                            val = voxelLightHashMap.GetValue(wX,wY,wZ);
+                        }
+                        else {
+                            val = float(GetRandomValueStreamlinedFast(50,100))/100.0f;
+                            voxelLightHashMap.SetValue(wX,wY,wZ,val);
+                        }
+                        
+                        ((unsigned char *)image.data)[(y*image.width + x)*3] = color.r*val;
+                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 1] = color.g*val;
+                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = color.b*val;
                         reprojectionPixels[y*image.width + x] = beginPos;
                         reprojectionPixelsType[y*image.width+x] = vox;
+                        
+                        
+
                         break;
                     }
                 }
@@ -395,11 +430,7 @@ class RaytraceRenderer {
         frame++;
         TIMER_END(misc_calc);
        
-        if (horizontalOnly && fabsf(dx) > epsilon)
-            HorizontalReprojection(camera, dx, forward);
-        else if (verticalOnly && fabsf(dy) > epsilon)
-            VerticalReprojection(camera, dy, forward);
-        else if (cameraMoved)
+        if (cameraMoved)
             GeneralReprojection(camera, forward, right, up);
         right = Vector3Scale(right, pixelStep);
         up = Vector3Scale(up, pixelStep);
@@ -418,6 +449,7 @@ class RaytraceRenderer {
         );
         SetTextureFilter(texture, TEXTURE_FILTER_BILINEAR);
         oldCamera = camera;
+
     }
 };
 

@@ -386,7 +386,132 @@ class Chunk {
         }
     }
 };
+class HashMap {
+private:
+    inline static constexpr int64_t CalculateKey(int x, int y, int z) {
+        return int64_t(x)
+             + int64_t(y) * (mwx * 32)
+             + int64_t(z) * (mwx * 32) * (mwy * 32);
+    }
 
+    inline size_t CalculateHash(int64_t key) const {
+        uint64_t h = uint64_t(key);
+        h ^= h >> 30;
+        h *= 0xbf58476d1ce4e5b9ULL;
+        h ^= h >> 27;
+        h *= 0x94d049bb133111ebULL;
+        h ^= h >> 31;
+        return h % heapStoredData;
+    }
+
+    inline size_t FindIndex(int64_t key) const {
+        size_t index = CalculateHash(key);
+
+        for (size_t i = 0; i < heapStoredData; i++) {
+            if (keyValueHolder[index] == key ||
+                keyValueHolder[index] == -1)
+                return index;
+
+            index++;
+            if (index == heapStoredData) index = 0;
+        }
+
+        return heapStoredData;
+    }
+
+    void Grow() {
+        size_t oldSize = heapStoredData;
+
+        std::vector<float> oldData;
+        std::vector<int64_t> oldKeys;
+
+        oldData.swap(dataHolder);
+        oldKeys.swap(keyValueHolder);
+
+        Init(oldSize * 2);
+
+        for (size_t i = 0; i < oldSize; i++) {
+            if (oldKeys[i] == -1) continue;
+
+            size_t index = FindIndex(oldKeys[i]);
+
+            keyValueHolder[index] = oldKeys[i];
+            dataHolder[index] = oldData[i];
+            storedCount++;
+        }
+    }
+
+public:
+    std::vector<float> dataHolder;
+    std::vector<int64_t> keyValueHolder;
+
+    size_t heapStoredData = 0;
+    size_t storedCount = 0;
+
+    void Init(size_t heapSize = 1920 * 1080) {
+        heapStoredData = heapSize < 4 ? 4 : heapSize;
+        storedCount = 0;
+
+        dataHolder.assign(heapStoredData, 0.0f);
+        keyValueHolder.assign(heapStoredData, -1);
+    }
+
+    inline void SetValue(int x, int y, int z, float val) {
+        int64_t key = CalculateKey(x, y, z);
+        size_t index = FindIndex(key);
+
+        if (index != heapStoredData &&
+            keyValueHolder[index] == key) {
+            dataHolder[index] = val;
+            return;
+        }
+
+        if (storedCount >= heapStoredData * 3 / 4) {
+            Grow();
+            index = FindIndex(key);
+        }
+
+        keyValueHolder[index] = key;
+        dataHolder[index] = val;
+        storedCount++;
+    }
+
+    inline float GetValue(int x, int y, int z) const {
+        int64_t key = CalculateKey(x, y, z);
+        size_t index = FindIndex(key);
+
+        if (index == heapStoredData ||
+            keyValueHolder[index] == -1)
+            return 1.0f;
+
+        return dataHolder[index];
+    }
+
+    inline bool FindValue(int x, int y, int z) const {
+        int64_t key = CalculateKey(x, y, z);
+        size_t index = FindIndex(key);
+
+        return index != heapStoredData &&
+               keyValueHolder[index] == key;
+    }
+
+    inline bool TryGetValue(int x, int y, int z, float& val) const {
+        int64_t key = CalculateKey(x, y, z);
+        size_t index = FindIndex(key);
+
+        if (index == heapStoredData ||
+            keyValueHolder[index] == -1)
+            return false;
+
+        val = dataHolder[index];
+        return true;
+    }
+
+    void CollectMemory() {
+        if (storedCount >= heapStoredData * 3 / 4)
+            Grow();
+    }
+};
 
 class World {
     public:
