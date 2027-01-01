@@ -647,6 +647,7 @@ class World {
     public:
     std::map<PrimitiveKey, CachedPrimitiveData> cachedPrimitives;
     Chunk chunks[mwx][mwy][mwz];
+    std::vector<Vector3> chunksWithMesh;
     void Init() {
         for (int x = 0; x < mwx; x++) {
             for (int y = 0; y < mwy; y++) {
