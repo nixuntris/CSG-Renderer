@@ -3,6 +3,7 @@
 #include <map>
 #include "CustomModels.hpp"
 #include <random>
+#include <array>
 const int mwx = 100;
 const int mwy = 32;
 const int mwz = 100;
@@ -386,7 +387,7 @@ class Chunk {
         }
     }
 };
-class HashMap {
+class HashMap { //a hashmap specifically made for the light samples
 private:
     inline static constexpr int64_t CalculateKey(int x, int y, int z) {
         return int64_t(x)
@@ -418,15 +419,13 @@ private:
 
         return heapStoredData;
     }
-
     void Grow() {
         size_t oldSize = heapStoredData;
-
-        std::vector<float> oldData;
-        std::vector<int64_t> oldKeys;
-
-        oldData.swap(dataHolder);
-        oldKeys.swap(keyValueHolder);
+        float* oldDataR = dataHolderR;
+        float* oldDataG = dataHolderG;
+        float* oldDataB = dataHolderB;
+        int64_t* oldKeys = keyValueHolder;
+        float* oldSamples = sampleDataHolder;
 
         Init(oldSize * 2);
 
@@ -436,33 +435,78 @@ private:
             size_t index = FindIndex(oldKeys[i]);
 
             keyValueHolder[index] = oldKeys[i];
-            dataHolder[index] = oldData[i];
+            dataHolderR[index] = oldDataR[i];
+            dataHolderG[index] = oldDataG[i];
+            dataHolderB[index] = oldDataB[i];
+            sampleDataHolder[index] = oldSamples[i];
             storedCount++;
         }
+        MemFree(oldSamples);
+        MemFree(oldDataR);
+        MemFree(oldDataG);
+        MemFree(oldDataB);
+        MemFree(oldKeys);
     }
 
 public:
-    std::vector<float> dataHolder;
-    std::vector<int64_t> keyValueHolder;
+    float* dataHolderR;
+    float* dataHolderG;
+    float* dataHolderB;
+    float* sampleDataHolder;
+    int64_t* keyValueHolder;
 
     size_t heapStoredData = 0;
     size_t storedCount = 0;
-
+    
     void Init(size_t heapSize = 1920 * 1080) {
         heapStoredData = heapSize < 4 ? 4 : heapSize;
         storedCount = 0;
-
-        dataHolder.assign(heapStoredData, 0.0f);
-        keyValueHolder.assign(heapStoredData, -1);
+        dataHolderR = (float*)MemAlloc(heapStoredData*sizeof(float));
+        dataHolderG = (float*)MemAlloc(heapStoredData*sizeof(float));
+        dataHolderB = (float*)MemAlloc(heapStoredData*sizeof(float));
+        sampleDataHolder = (float*)MemAlloc(heapStoredData*sizeof(float));
+        memset(dataHolderR,0,heapStoredData*sizeof(float));
+        memset(dataHolderG,0,heapStoredData*sizeof(float));
+        memset(dataHolderB,0,heapStoredData*sizeof(float));
+        memset(sampleDataHolder,0,heapStoredData*sizeof(float));
+        keyValueHolder = (int64_t*)MemAlloc(heapStoredData*sizeof(int64_t));
+        memset(keyValueHolder,-1,heapStoredData*sizeof(int64_t));
     }
-
-    inline void SetValue(int x, int y, int z, float val) {
+    inline static std::array<int,3> DecodeKey(int64_t key) {
+        std::array<int,3> decodedKey = {
+            key % (mwx*32),
+            (key / (mwx*32))%(mwy*32),
+            key / ((mwx * 32) * (mwy * 32)),
+        };
+        return decodedKey;
+    }
+    inline int64_t* GetKeyValues() {
+        int keyCount = 0;
+        for (int i = 0; i < heapStoredData; i++) {
+            if (keyValueHolder[i]!=-1) {
+                keyCount++;
+            }
+        }
+        int64_t* keyList = (int64_t*)MemAlloc((keyCount+1)*sizeof(int64_t));
+        memset(keyList,0,keyCount*sizeof(int64_t));
+        keyList[0] = keyCount;
+        int keyPushId = 1;
+        for (int i = 0; i < heapStoredData; i++) {
+            if (keyValueHolder[i]!=-1) {
+                keyList[keyPushId++] = keyValueHolder[i];
+            }
+        }
+        return keyList;
+    }
+    inline void SetValueRGB(int x, int y, int z, std::array<float,3> rgb) {
         int64_t key = CalculateKey(x, y, z);
         size_t index = FindIndex(key);
 
         if (index != heapStoredData &&
             keyValueHolder[index] == key) {
-            dataHolder[index] = val;
+            dataHolderR[index] = rgb[0];
+            dataHolderG[index] = rgb[1];
+            dataHolderB[index] = rgb[2];
             return;
         }
 
@@ -472,19 +516,109 @@ public:
         }
 
         keyValueHolder[index] = key;
-        dataHolder[index] = val;
+        dataHolderR[index] = rgb[0];
+        dataHolderG[index] = rgb[1];
+        dataHolderB[index] = rgb[2];
+        storedCount++;
+    }
+    inline void SetValueR(int x, int y, int z, float r) {
+        int64_t key = CalculateKey(x, y, z);
+        size_t index = FindIndex(key);
+
+        if (index != heapStoredData &&
+            keyValueHolder[index] == key) {
+            dataHolderR[index] = r;
+            return;
+        }
+
+        if (storedCount >= heapStoredData * 3 / 4) {
+            Grow();
+            index = FindIndex(key);
+        }
+
+        keyValueHolder[index] = key;
+        dataHolderR[index] = r;
+        storedCount++;
+    }
+    inline void SetValueG(int x, int y, int z, float g) {
+        int64_t key = CalculateKey(x, y, z);
+        size_t index = FindIndex(key);
+
+        if (index != heapStoredData &&
+            keyValueHolder[index] == key) {
+            dataHolderG[index] = g;
+            return;
+        }
+
+        if (storedCount >= heapStoredData * 3 / 4) {
+            Grow();
+            index = FindIndex(key);
+        }
+
+        keyValueHolder[index] = key;
+        dataHolderG[index] = g;
+        storedCount++;
+    }
+    inline void SetValueB(int x, int y, int z, float b) {
+        int64_t key = CalculateKey(x, y, z);
+        size_t index = FindIndex(key);
+
+        if (index != heapStoredData &&
+            keyValueHolder[index] == key) {
+            dataHolderB[index] = b;
+            return;
+        }
+
+        if (storedCount >= heapStoredData * 3 / 4) {
+            Grow();
+            index = FindIndex(key);
+        }
+
+        keyValueHolder[index] = key;
+        dataHolderB[index] = b;
+        storedCount++;
+    }
+    inline void SetSample(int x, int y, int z, float sample) {
+        int64_t key = CalculateKey(x, y, z);
+        size_t index = FindIndex(key);
+
+        if (index != heapStoredData &&
+            keyValueHolder[index] == key) {
+            sampleDataHolder[index] = sample;
+            return;
+        }
+
+        if (storedCount >= heapStoredData * 3 / 4) {
+            Grow();
+            index = FindIndex(key);
+        }
+
+        keyValueHolder[index] = key;
+        sampleDataHolder[index] = sample;
         storedCount++;
     }
 
-    inline float GetValue(int x, int y, int z) const {
+    inline std::array<float,3> GetValue(int x, int y, int z) const {
         int64_t key = CalculateKey(x, y, z);
         size_t index = FindIndex(key);
 
         if (index == heapStoredData ||
             keyValueHolder[index] == -1)
-            return 1.0f;
+            return std::array<float,3>{1.0f,1.0f,1.0f};
 
-        return dataHolder[index];
+        return std::array<float,3>{dataHolderR[index],dataHolderG[index],dataHolderB[index]};
+    }
+
+
+    inline float GetSamples(int x, int y, int z) const {
+        int64_t key = CalculateKey(x, y, z);
+        size_t index = FindIndex(key);
+
+        if (index == heapStoredData ||
+            keyValueHolder[index] == -1)
+            return 0.0f;
+
+        return sampleDataHolder[index];
     }
 
     inline bool FindValue(int x, int y, int z) const {
@@ -495,16 +629,12 @@ public:
                keyValueHolder[index] == key;
     }
 
-    inline bool TryGetValue(int x, int y, int z, float& val) const {
+    inline bool FindSample(int x, int y, int z) const {
         int64_t key = CalculateKey(x, y, z);
         size_t index = FindIndex(key);
 
-        if (index == heapStoredData ||
-            keyValueHolder[index] == -1)
-            return false;
-
-        val = dataHolder[index];
-        return true;
+        return index != heapStoredData &&
+               sampleDataHolder[index] == key;
     }
 
     void CollectMemory() {

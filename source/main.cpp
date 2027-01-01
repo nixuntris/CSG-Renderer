@@ -61,7 +61,7 @@ class RaytraceRenderer {
         frame = 0;
         voxelLightHashMap.Init();
     }
-    inline static float StepsToChunkEnd(Vector3 pos, Vector3 dir, int size) {
+    inline static constexpr float StepsToChunkEnd(Vector3 pos, Vector3 dir, int size) {
         int mask = ~(size - 1);
 
         float tx = (((int)floorf(pos.x) & mask) + (dir.x > 0 ? size : 0) - pos.x) / dir.x;
@@ -121,14 +121,30 @@ class RaytraceRenderer {
                 int dst = y * image.width + offsetX;
 
                 if (reprojected[dst]) continue;
-                    float val = 1;
+                    float r = 1;
+                    float g = 1;
+                    float b = 1;
+                    
+                    float sample = 1;
                     int id = INDEX(floor(hit.x),floor(hit.y),floor(hit.z),mwx*32,mwy*32,mwz*32);
                     
-                    if (voxelLightHashMap.FindValue(hit.x,hit.y,hit.z))
-                        val = voxelLightHashMap.GetValue(hit.x,hit.y,hit.z);
-                    ((unsigned char *)image.data)[dst*3] = colors[type].r*val;
-                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g*val;
-                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b*val;
+                    if (voxelLightHashMap.FindValue(hit.x,hit.y,hit.z)) {
+                        std::array<float,3> lightValues = voxelLightHashMap.GetValue(hit.x,hit.y,hit.z);
+                        r = lightValues[0];
+                        g = lightValues[1];
+                        b = lightValues[2];
+                        
+                        sample = voxelLightHashMap.GetSamples(hit.x,hit.y,hit.z);
+                        
+                    }
+                    else  {
+                        voxelLightHashMap.SetValueR((int)hit.x,(int)hit.y,(int)hit.z,0.0f);
+                        voxelLightHashMap.SetValueG((int)hit.x,(int)hit.y,(int)hit.z,0.0f);
+                        voxelLightHashMap.SetValueB((int)hit.x,(int)hit.y,(int)hit.z,0.0f);
+                    }
+                    ((unsigned char *)image.data)[dst*3] = colors[type].r*(r/sample);
+                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g*(g/sample);
+                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b*(b/sample);
                 reprojected[dst] = true;
                 reprojectionPixels[dst] = hit;
                 reprojectionPixelsType[dst] = type;
@@ -188,14 +204,26 @@ class RaytraceRenderer {
                 int dst = offsetY * image.width + x;
 
                 if (reprojected[dst]) continue;
-                    float val = 1;
-                    int id = INDEX(floor(hit.x),floor(hit.y),floor(hit.z),mwx*32,mwy*32,mwz*32);
-                    
-                    if (voxelLightHashMap.FindValue(hit.x,hit.y,hit.z))
-                        val = voxelLightHashMap.GetValue(hit.x,hit.y,hit.z);
-                    ((unsigned char *)image.data)[dst*3] = colors[type].r*val;
-                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g*val;
-                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b*val;
+                    float r = 1;
+                    float g = 1;
+                    float b = 1;
+                    float sample = 1;
+                    if (voxelLightHashMap.FindValue(hit.x,hit.y,hit.z)) {
+                        std::array<float,3> lightValues = voxelLightHashMap.GetValue(hit.x,hit.y,hit.z);
+                        r = lightValues[0];
+                        g = lightValues[1];
+                        b = lightValues[2];
+                        
+                        sample = voxelLightHashMap.GetSamples(hit.x,hit.y,hit.z);
+                    }
+                    else  {
+                        voxelLightHashMap.SetValueR((int)hit.x,(int)hit.y,(int)hit.z,0.0f);
+                        voxelLightHashMap.SetValueG((int)hit.x,(int)hit.y,(int)hit.z,0.0f);
+                        voxelLightHashMap.SetValueB((int)hit.x,(int)hit.y,(int)hit.z,0.0f);
+                    }
+                    ((unsigned char *)image.data)[dst*3] = colors[type].r*(r/sample);
+                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g*(g/sample);
+                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b*(b/sample);
                 reprojected[dst] = true;
                 reprojectionPixels[dst] = hit;
                 reprojectionPixelsType[dst] = type;
@@ -240,14 +268,25 @@ class RaytraceRenderer {
                     if (!(nx>=0 && nx<width*renderScale && ny>=0 && ny<height*renderScale)) continue;
                     int dst = int(ny)*image.width + int(nx);
                     if (reprojected[dst]) continue;
-                    float val = 1;
-                    int id = INDEX(floor(hit.x),floor(hit.y),floor(hit.z),mwx*32,mwy*32,mwz*32);
-                    
-                    if (voxelLightHashMap.FindValue(hit.x,hit.y,hit.z))
-                        val = voxelLightHashMap.GetValue(hit.x,hit.y,hit.z);
-                    ((unsigned char *)image.data)[dst*3] = colors[type].r*val;
-                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g*val;
-                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b*val;
+                    float r = 1;
+                    float g = 1;
+                    float b = 1;
+                    float sample = 1;
+                    if (voxelLightHashMap.FindValue(hit.x,hit.y,hit.z)) {
+                        std::array<float,3> lightValues = voxelLightHashMap.GetValue(hit.x,hit.y,hit.z);
+                        r = lightValues[0];
+                        g = lightValues[1];
+                        b = lightValues[2];
+                        sample = voxelLightHashMap.GetSamples(hit.x,hit.y,hit.z);
+                    }
+                    else {
+                        voxelLightHashMap.SetValueR((int)hit.x,(int)hit.y,(int)hit.z,0.0f);
+                        voxelLightHashMap.SetValueG((int)hit.x,(int)hit.y,(int)hit.z,0.0f);
+                        voxelLightHashMap.SetValueB((int)hit.x,(int)hit.y,(int)hit.z,0.0f);
+                    }
+                    ((unsigned char *)image.data)[dst*3] = colors[type].r*(r/sample);
+                    ((unsigned char *)image.data)[dst*3 + 1] = colors[type].g*(g/sample);
+                    ((unsigned char *)image.data)[dst*3 + 2] = colors[type].b*(b/sample);
                     reprojected[dst] = true;
                     reprojectionPixels[dst] = hit;
                     reprojectionPixelsType[dst] = type;
@@ -374,19 +413,26 @@ class RaytraceRenderer {
                     if (voxel!=0) {
                         uint8_t vox = chunk.voxels[voxelId];
                         Color color = colors[vox];
-                        int id = INDEX(wX,wY,wZ,mwx*32,mwy*32,mwz*32);
-                        float val= 0;
+                        float r = 1;
+                        float g = 1;
+                        float b = 1;
+                        
+                        float samples = 1;
                         if (voxelLightHashMap.FindValue(wX,wY,wZ)) {
-                            val = voxelLightHashMap.GetValue(wX,wY,wZ);
+                            std::array<float,3> lightValues = voxelLightHashMap.GetValue(wX,wY,wZ);
+                            r = lightValues[0];
+                            g = lightValues[1];
+                            b = lightValues[2];
+                            samples = voxelLightHashMap.GetSamples(wX,wY,wZ);
                         }
                         else {
-                            val = float(GetRandomValueStreamlinedFast(50,100))/100.0f;
-                            voxelLightHashMap.SetValue(wX,wY,wZ,val);
+                            voxelLightHashMap.SetValueR(wX,wY,wZ,0.0f);
+                            voxelLightHashMap.SetValueG(wX,wY,wZ,0.0f);
+                            voxelLightHashMap.SetValueB(wX,wY,wZ,0.0f);
                         }
-                        
-                        ((unsigned char *)image.data)[(y*image.width + x)*3] = color.r*val;
-                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 1] = color.g*val;
-                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = color.b*val;
+                        ((unsigned char *)image.data)[(y*image.width + x)*3] = color.r*(r/samples);
+                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 1] = color.g*(g/samples);
+                        ((unsigned char *)image.data)[(y*image.width + x)*3 + 2] = color.b*(b/samples);
                         reprojectionPixels[y*image.width + x] = beginPos;
                         reprojectionPixelsType[y*image.width+x] = vox;
                         
@@ -397,7 +443,86 @@ class RaytraceRenderer {
                 }
             }
         }
+
         TIMER_END(ray_traversal);
+    }
+    void CalculateSecondaryRays(World *world) {
+        TIMER_START(secondary_rays);
+        int64_t* values = voxelLightHashMap.GetKeyValues();
+        for (int i = 1; i < values[0]; i++) {
+            std::array<int,3> decodedKey = voxelLightHashMap.DecodeKey(values[i]);
+            int x = decodedKey[0];
+            int y = decodedKey[1];
+            int z = decodedKey[2];
+            float sampleCount = voxelLightHashMap.GetSamples(x,y,z);
+            std::array<float,3> lightValues = voxelLightHashMap.GetValue(x,y,z);
+            float r = lightValues[0];
+            float g = lightValues[1];
+            float b = lightValues[2];
+
+            Vector3 raycastPos = {(float)x,(float)y,(float)z};
+            Vector3 sunDirectionOffset = {float(GetRandomValue(-100,100))/1000.0f,float(GetRandomValue(-100,100))/1000.0f,float(GetRandomValue(-100,100))/1000.0f};
+            Vector3 baseSunDirection = Vector3Normalize({0.6,0.8,-0.4});
+            Vector3 rayDirection = Vector3Add(baseSunDirection,sunDirectionOffset);
+            Vector3 invRayDirection = {
+                1/rayDirection.x,
+                1/rayDirection.y,
+                1/rayDirection.z
+                
+            };
+            raycastPos.x += rayDirection.x;
+            raycastPos.y += rayDirection.y;
+            raycastPos.z += rayDirection.z;
+            sampleCount++;
+            bool hit = false;
+            float t = 0;
+
+            float stepX = (rayDirection.x > 0 ? 32 : 0);
+            float stepY = (rayDirection.y > 0 ? 32 : 0);
+            float stepZ = (rayDirection.z > 0 ? 32 : 0);
+            while (t<256) {
+                raycastPos.x += rayDirection.x;
+                raycastPos.y += rayDirection.y;
+                raycastPos.z += rayDirection.z;
+                t += std::min(raycastPos.x,std::min(raycastPos.z,raycastPos.y));
+
+                if (raycastPos.y<0 && raycastPos.y>mwy*32  && raycastPos.x<0 && raycastPos.x>mwx*32 && raycastPos.z<0 && raycastPos.z>mwz*32) break;
+                int chunkX = raycastPos.x/32;
+                int chunkY = raycastPos.y/32;
+                int chunkZ = raycastPos.z/32;
+                if (world->chunks[chunkX][chunkY][chunkZ].hasAllocatedData) {
+                    
+                    if (world->GetVoxel(raycastPos.x,raycastPos.y,raycastPos.z)!=0) {
+                        hit = true;
+                        break;
+                    }
+                }
+                else {
+
+                    float tx = (((int)floorf(raycastPos.x) & ~31) + stepX - raycastPos.x) * invRayDirection.x;
+                    float ty = (((int)floorf(raycastPos.y) & ~31) + stepY - raycastPos.y) * invRayDirection.y;
+                    float tz = (((int)floorf(raycastPos.z) & ~31) + stepZ - raycastPos.z) * invRayDirection.z;
+
+                    float stepSkip = fminf(tx, fminf(ty, tz)) + 0.001f;
+                
+                    t+=stepSkip;
+                    raycastPos.x += rayDirection.x*stepSkip;
+                    raycastPos.y += rayDirection.y*stepSkip;
+                    raycastPos.z += rayDirection.z*stepSkip;
+                        
+                }
+
+            }
+            if (!hit) {
+                r++;
+                g++;
+                b++;
+            }
+            voxelLightHashMap.SetValueRGB(x,y,z,{r,g,b});
+            voxelLightHashMap.SetSample(x,y,z,sampleCount);
+        }
+        MemFree(values);
+        TIMER_END(secondary_rays);
     }
     void Render(Camera camera, World *world) {
         TIMER_START(misc_calc);
@@ -438,6 +563,7 @@ class RaytraceRenderer {
             CalculateDirections(forward,right,up);
             RenderRays(camera,world);
         }
+        CalculateSecondaryRays(world);
         rlUpdateTexture(texture.id, 0, 0, texture.width, texture.height, texture.format, image.data);
         DrawTexturePro(
             texture,
