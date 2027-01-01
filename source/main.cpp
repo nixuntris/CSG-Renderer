@@ -455,6 +455,9 @@ class RaytraceRenderer {
             int y = decodedKey[1];
             int z = decodedKey[2];
             float sampleCount = voxelLightHashMap.GetSamples(x,y,z);
+            if (sampleCount>255) continue; //left 255 as max samples because it usually just levels off here
+            //it might be fine with an even lower budget but IDK
+            
             std::array<float,3> lightValues = voxelLightHashMap.GetValue(x,y,z);
             float r = lightValues[0];
             float g = lightValues[1];
@@ -463,7 +466,7 @@ class RaytraceRenderer {
             Vector3 raycastPos = {(float)x,(float)y,(float)z};
             Vector3 sunDirectionOffset = {float(GetRandomValue(-100,100))/1000.0f,float(GetRandomValue(-100,100))/1000.0f,float(GetRandomValue(-100,100))/1000.0f};
             Vector3 baseSunDirection = Vector3Normalize({0.6,0.8,-0.4});
-            Vector3 rayDirection = Vector3Add(baseSunDirection,sunDirectionOffset);
+            Vector3 rayDirection = Vector3Normalize(Vector3Add(baseSunDirection,sunDirectionOffset));
             Vector3 invRayDirection = {
                 1/rayDirection.x,
                 1/rayDirection.y,
@@ -476,25 +479,34 @@ class RaytraceRenderer {
             sampleCount++;
             bool hit = false;
             float t = 0;
-
+            Vector3 throughput = {1,1,1};
             float stepX = (rayDirection.x > 0 ? 32 : 0);
             float stepY = (rayDirection.y > 0 ? 32 : 0);
             float stepZ = (rayDirection.z > 0 ? 32 : 0);
+            float secondaryRayStepResolution = 1.5; 
+            //I think between 1-1.5 should be indistinguishable from 1 for lighting, eitherway primary rays still need work xd 
+            //I am not sure whether these comments are worth leaving? Does it really make the code more readable? 
+            //Makes me think they are pointless if I am gonna make such documents about architecture and the code itself is decently readable, but eh, Idunno
+            int leftBounces = 3;
             while (t<256) {
-                raycastPos.x += rayDirection.x;
-                raycastPos.y += rayDirection.y;
-                raycastPos.z += rayDirection.z;
-                t += std::min(raycastPos.x,std::min(raycastPos.z,raycastPos.y));
+                raycastPos.x += rayDirection.x*secondaryRayStepResolution;
+                raycastPos.y += rayDirection.y*secondaryRayStepResolution;
+                raycastPos.z += rayDirection.z*secondaryRayStepResolution;
+                t += std::min(rayDirection.x,std::min(rayDirection.z,rayDirection.y))*secondaryRayStepResolution;
 
                 if (raycastPos.y<0 && raycastPos.y>mwy*32  && raycastPos.x<0 && raycastPos.x>mwx*32 && raycastPos.z<0 && raycastPos.z>mwz*32) break;
                 int chunkX = raycastPos.x/32;
                 int chunkY = raycastPos.y/32;
                 int chunkZ = raycastPos.z/32;
                 if (world->chunks[chunkX][chunkY][chunkZ].hasAllocatedData) {
-                    
-                    if (world->GetVoxel(raycastPos.x,raycastPos.y,raycastPos.z)!=0) {
-                        hit = true;
-                        break;
+                    uint8_t voxel = world->GetVoxel(raycastPos.x,raycastPos.y,raycastPos.z);
+                    if (voxel!=0) {
+                        Color color = colors[voxel];
+                        throughput.x *= color.r / 255.0f;
+                        throughput.y *= color.g / 255.0f;
+                        throughput.z *= color.b / 255.0f;
+                        leftBounces--;
+                        if (leftBounces<=0) break;
                     }
                 }
                 else {
@@ -505,18 +517,18 @@ class RaytraceRenderer {
 
                     float stepSkip = fminf(tx, fminf(ty, tz)) + 0.001f;
                 
-                    t+=stepSkip;
-                    raycastPos.x += rayDirection.x*stepSkip;
-                    raycastPos.y += rayDirection.y*stepSkip;
-                    raycastPos.z += rayDirection.z*stepSkip;
+                    t+=stepSkip*secondaryRayStepResolution;
+                    raycastPos.x += rayDirection.x*stepSkip*secondaryRayStepResolution;
+                    raycastPos.y += rayDirection.y*stepSkip*secondaryRayStepResolution;
+                    raycastPos.z += rayDirection.z*stepSkip*secondaryRayStepResolution;
                         
                 }
 
             }
             if (!hit) {
-                r++;
-                g++;
-                b++;
+                r+=throughput.x;
+                g+=throughput.y;
+                b+=throughput.z;
             }
             voxelLightHashMap.SetValueRGB(x,y,z,{r,g,b});
             voxelLightHashMap.SetSample(x,y,z,sampleCount);
