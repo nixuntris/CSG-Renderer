@@ -15,7 +15,7 @@
 #include "Chunk.hpp"
 
 #define TIMER_START(name) auto name = std::chrono::steady_clock::now()
-const bool outputTimers = false;
+const bool outputTimers = true;
 #define TIMER_END(name) if (outputTimers) printf(#name ": %.3f ms\n", \
     std::chrono::duration<double, std::milli>( \
     std::chrono::steady_clock::now() - name).count())

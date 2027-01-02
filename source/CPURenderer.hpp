@@ -20,6 +20,8 @@ private:
     struct Task {
         int x;
         int width;
+        Vector3 forward;
+        Vector3 right;
     };
 
     std::vector<std::thread> workers;
@@ -69,7 +71,7 @@ private:
                 const Task& task = tasks[id];
 
                 try {
-                    Worker(task.x, task.width);
+                    Worker(task.x, task.width,task.forward,task.right);
                 }
                 catch (...) {
                     std::lock_guard<std::mutex> lock(mutex);
@@ -91,7 +93,7 @@ private:
     }
 
 protected:
-    virtual void Worker(int x, int width) = 0;
+    virtual void Worker(int x, int width, Vector3 forward, Vector3 right) = 0;
 
 public:
     explicit ThreadPool(int maxWorkerCount = 32)
@@ -143,11 +145,11 @@ public:
         started = true;
     }
 
-    void AddWork(int x, int width) {
+    void AddWork(int x, int width, Vector3 forward, Vector3 right) {
         if (dispatched)
             throw std::logic_error("Batch already dispatched");
 
-        tasks.push_back({x, width});
+        tasks.push_back({x, width, forward, right});
     }
 
     void Dispatch() {
@@ -274,7 +276,8 @@ class RaytraceRenderer {
     bool reprojected[1280*720];
     Camera oldCamera;
     HashMap voxelLightHashMap;
-        
+    std::thread SecondaryRayWorker;
+    std::atomic<bool> secondaryThreadWorking{false};
     class RaytraceThreadPool : public ThreadPool {
     public:
         RaytraceRenderer* renderer;
@@ -290,8 +293,8 @@ class RaytraceRenderer {
             Stop();
         }
 
-        void Worker(int x, int width) override {
-            renderer->RenderRays(camera, world, x, width);
+        void Worker(int x, int width, Vector3 forward, Vector3 right) override {
+            renderer->RenderRays(camera, world, x, width, forward, right );
         }
     };
 
@@ -538,13 +541,20 @@ class RaytraceRenderer {
         }
         TIMER_END(reproject);
     }
-    void CalculateDirections(Vector3 forward, Vector3 right, Vector3 up) {
-        TIMER_START(direction_calculation);
-        for (int y = 0; y < height*renderScale; y++) {
-            for (int x = 0; x < width*renderScale; x++) {
+    void RasterizeRays(Camera camera, World *world) {
+        TIMER_START(ray_raster);
+        ImageClearBackground(&image,WHITE);
+        TIMER_END(ray_raster);
+    }
+    void RenderRays(Camera camera, World *world, int startX, int rangeWidth, Vector3 forward, Vector3 right) {
+            
+        //TIMER_START(ray_traversal);
+        const Vector3 up = Vector3CrossProduct(right, forward);
+        int endX = std::min(startX + rangeWidth, image.width);
+        for (int y = 0; y < image.height; y++) {
+            for (int x = startX; x < endX; x++) {
                 if ((frame+x+y)%2==0) continue;
                 if (reprojected[y*image.width + x]) continue;
-               
                 float px = x - width/2;
                 float py = height/2 - y;
                 
@@ -568,31 +578,6 @@ class RaytraceRenderer {
                     1 / direction.y,
                     1 / direction.z
                 };
-                directions[y*image.width+x] = direction;
-                invDirections[y*image.width+x] = invDirection;
-                
-            }
-        }
-        TIMER_END(direction_calculation);
-    }
-    void RasterizeRays(Camera camera, World *world) {
-        TIMER_START(ray_raster);
-        ImageClearBackground(&image,WHITE);
-        TIMER_END(ray_raster);
-    }
-    void RenderRays(Camera camera, World *world, int startX, int rangeWidth) {
-            
-        TIMER_START(ray_traversal);
-            
-        int endX = std::min(startX + rangeWidth, image.width);
-
-        for (int y = 0; y < image.height; y++) {
-            for (int x = startX; x < endX; x++) {
-                if ((frame+x+y)%2==0) continue;
-                if (reprojected[y*image.width + x]) continue;
-                Vector3 direction = directions[y*image.width+x];
-                Vector3 invDirection = invDirections[y*image.width+x];
-                
                 reprojectionPixelsType[y*image.width+x] = 0;
                 reprojectionPixels[y*image.width + x] = {-1,-1,-1};
                 
@@ -616,11 +601,12 @@ class RaytraceRenderer {
                 int offsetZBrick = (directionCheckZ > 0) << 3;
                 float distanceTravelled = 0;
                 while (distanceTravelled<400) {
-                    distanceTravelled++;
+                    float step = distanceTravelled < 32.0f ? 0.5f : 1.0f;
+                    distanceTravelled+=step;
                     
-                    beginPos.x += direction.x;
-                    beginPos.y += direction.y;
-                    beginPos.z += direction.z;
+                    beginPos.x += direction.x*step;
+                    beginPos.y += direction.y*step;
+                    beginPos.z += direction.z*step;
                     int wX = beginPos.x;
                     int wY = beginPos.y;
                     int wZ = beginPos.z;
@@ -695,7 +681,7 @@ class RaytraceRenderer {
             }
         }
 
-        TIMER_END(ray_traversal);
+        //TIMER_END(ray_traversal);
     }
     void CalculateSecondaryRays(World *world) {
         TIMER_START(secondary_rays);
@@ -786,7 +772,9 @@ class RaytraceRenderer {
             voxelLightHashMap.SetSample(x,y,z,sampleCount);
         }
         MemFree(values);
+        secondaryThreadWorking = false;
         TIMER_END(secondary_rays);
+        
     }
     void Render(Camera camera, World *world) {
         TIMER_START(misc_calc);
@@ -818,31 +806,37 @@ class RaytraceRenderer {
 
         frame++;
         TIMER_END(misc_calc);
-       
-        if (cameraMoved && !raytraceOrRaster)
-            GeneralReprojection(camera, forward, right, up);
+        GeneralReprojection(camera, forward, right, up);
         right = Vector3Scale(right, pixelStep);
         up = Vector3Scale(up, pixelStep);
-        if (cameraMoved) {
-            if (!raytraceOrRaster) {
-                CalculateDirections(forward,right,up);
-                rayPool.camera = camera;
-                rayPool.world = world;
-
-                constexpr int stripWidth = 8;
-
-                for (int x = 0; x < image.width; x += stripWidth) {
-                    rayPool.AddWork(x, stripWidth);
-                }
-
-                rayPool.Dispatch();
-                rayPool.CheckMerges();
+        if (!raytraceOrRaster) {
+            TIMER_START(total_raytrace);
+            rayPool.camera = camera;
+            rayPool.world = world;
+            constexpr int stripWidth = 8;
+            for (int x = 0; x < image.width; x += stripWidth) {
+                rayPool.AddWork(x, stripWidth, forward, right);
             }
-            else {
-                RasterizeRays(camera,world);
-            }
+            rayPool.Dispatch();
+            rayPool.CheckMerges();
+            TIMER_END(total_raytrace);
         }
-        CalculateSecondaryRays(world);
+        else {
+            RasterizeRays(camera,world);
+        }
+        
+        if (!secondaryThreadWorking) {
+            if (SecondaryRayWorker.joinable()) {
+                SecondaryRayWorker.join();
+            }
+
+            secondaryThreadWorking = true;
+            SecondaryRayWorker = std::thread(
+                &RaytraceRenderer::CalculateSecondaryRays, this, world
+            );
+            
+        }
+
         rlUpdateTexture(texture.id, 0, 0, texture.width, texture.height, texture.format, image.data);
         DrawTexturePro(
             texture,
