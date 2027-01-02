@@ -1,6 +1,230 @@
+#pragma once
+bool raytraceOrRaster = true;
+
 #include "Chunk.hpp"
 #include "CSGNode.hpp"
-bool raytraceOrRaster = true;
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <vector>
+#include <atomic>
+#include <mutex>
+#include <condition_variable>
+#include <cstdint>
+#include <stdexcept>
+#include <exception>
+
+class ThreadPool {
+private:
+    struct Task {
+        int x;
+        int width;
+    };
+
+    std::vector<std::thread> workers;
+    std::vector<Task> tasks;
+
+    std::atomic<size_t> nextTask{0};
+
+    std::mutex mutex;
+    std::condition_variable wakeWorkers;
+    std::condition_variable workFinished;
+
+    uint64_t generation = 0;
+    int finishedWorkers = 0;
+    int maxWorkerCount;
+
+    bool stopping = false;
+    bool dispatched = false;
+    bool started = false;
+
+    std::exception_ptr workerException;
+
+    void ThreadLoop() {
+        uint64_t lastGeneration = 0;
+
+        while (true) {
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+
+                wakeWorkers.wait(lock, [&] {
+                    return stopping || generation != lastGeneration;
+                });
+
+                if (stopping)
+                    return;
+
+                lastGeneration = generation;
+            }
+
+            while (true) {
+                size_t id = nextTask.fetch_add(
+                    1, std::memory_order_relaxed
+                );
+
+                if (id >= tasks.size())
+                    break;
+
+                const Task& task = tasks[id];
+
+                try {
+                    Worker(task.x, task.width);
+                }
+                catch (...) {
+                    std::lock_guard<std::mutex> lock(mutex);
+
+                    if (!workerException)
+                        workerException = std::current_exception();
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+
+                finishedWorkers++;
+
+                if (finishedWorkers == maxWorkerCount)
+                    workFinished.notify_one();
+            }
+        }
+    }
+
+protected:
+    virtual void Worker(int x, int width) = 0;
+
+public:
+    explicit ThreadPool(int maxWorkerCount = 32)
+        : maxWorkerCount(maxWorkerCount)
+    {
+        if (maxWorkerCount <= 0)
+            throw std::invalid_argument("Invalid worker count");
+
+        workers.reserve(maxWorkerCount);
+        tasks.reserve(256);
+    }
+
+    ThreadPool(const ThreadPool&) = delete;
+    ThreadPool& operator=(const ThreadPool&) = delete;
+
+    virtual ~ThreadPool() {
+        Stop();
+    }
+
+    void Start() {
+        if (started)
+            return;
+
+        stopping = false;
+        generation = 0;
+
+        try {
+            for (int i = 0; i < maxWorkerCount; i++) {
+                workers.emplace_back(
+                    &ThreadPool::ThreadLoop, this
+                );
+            }
+        }
+        catch (...) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stopping = true;
+            }
+
+            wakeWorkers.notify_all();
+
+            for (auto& worker : workers)
+                worker.join();
+
+            workers.clear();
+            throw;
+        }
+
+        started = true;
+    }
+
+    void AddWork(int x, int width) {
+        if (dispatched)
+            throw std::logic_error("Batch already dispatched");
+
+        tasks.push_back({x, width});
+    }
+
+    void Dispatch() {
+        if (!started)
+            throw std::logic_error("Thread pool not started");
+
+        if (dispatched)
+            throw std::logic_error("Previous batch unfinished");
+
+        if (tasks.empty())
+            return;
+
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+
+            nextTask.store(0, std::memory_order_relaxed);
+            finishedWorkers = 0;
+            workerException = nullptr;
+            dispatched = true;
+
+            generation++;
+        }
+
+        wakeWorkers.notify_all();
+    }
+
+    void CheckMerges() {
+        if (!dispatched)
+            return;
+
+        std::unique_lock<std::mutex> lock(mutex);
+
+        workFinished.wait(lock, [&] {
+            return finishedWorkers == maxWorkerCount;
+        });
+
+        tasks.clear();
+        dispatched = false;
+
+        auto exception = workerException;
+        workerException = nullptr;
+
+        lock.unlock();
+
+        if (exception)
+            std::rethrow_exception(exception);
+    }
+
+    void Stop() {
+        if (!started)
+            return;
+
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+
+            if (dispatched) {
+                workFinished.wait(lock, [&] {
+                    return finishedWorkers == maxWorkerCount;
+                });
+            }
+
+            stopping = true;
+            dispatched = false;
+        }
+
+        wakeWorkers.notify_all();
+
+        for (auto& worker : workers) {
+            if (worker.joinable())
+                worker.join();
+        }
+
+        workers.clear();
+        tasks.clear();
+        started = false;
+    }
+};
 
 inline void ImageDrawPixelInlined(Image *dst, int x, int y, Color color)
 {
@@ -50,12 +274,35 @@ class RaytraceRenderer {
     bool reprojected[1280*720];
     Camera oldCamera;
     HashMap voxelLightHashMap;
+        
+    class RaytraceThreadPool : public ThreadPool {
+    public:
+        RaytraceRenderer* renderer;
+        World* world = nullptr;
+        Camera camera{};
+
+        RaytraceThreadPool(RaytraceRenderer* renderer, int count = 32)
+            : ThreadPool(count), renderer(renderer)
+        {
+        }
+
+        ~RaytraceThreadPool() override {
+            Stop();
+        }
+
+        void Worker(int x, int width) override {
+            renderer->RenderRays(camera, world, x, width);
+        }
+    };
+
+    RaytraceThreadPool rayPool{this, 32};
     void Init() {
         image = GenImageColor(1280,720,WHITE);
         ImageFormat(&image,PIXELFORMAT_UNCOMPRESSED_R8G8B8);
         texture = LoadTextureFromImage(image);
         frame = 0;
         voxelLightHashMap.Init();
+        rayPool.Start();
     }
     inline static constexpr float StepsToChunkEnd(Vector3 pos, Vector3 dir, int size) {
         int mask = ~(size - 1);
@@ -333,11 +580,14 @@ class RaytraceRenderer {
         ImageClearBackground(&image,WHITE);
         TIMER_END(ray_raster);
     }
-    void RenderRays(Camera camera, World *world) {
+    void RenderRays(Camera camera, World *world, int startX, int rangeWidth) {
             
         TIMER_START(ray_traversal);
-        for (int x = 0; x < width*renderScale; x++) {
-            for (int y = 0; y < height*renderScale; y++) {
+            
+        int endX = std::min(startX + rangeWidth, image.width);
+
+        for (int y = 0; y < image.height; y++) {
+            for (int x = startX; x < endX; x++) {
                 if ((frame+x+y)%2==0) continue;
                 if (reprojected[y*image.width + x]) continue;
                 Vector3 direction = directions[y*image.width+x];
@@ -576,7 +826,17 @@ class RaytraceRenderer {
         if (cameraMoved) {
             if (!raytraceOrRaster) {
                 CalculateDirections(forward,right,up);
-                RenderRays(camera,world);
+                rayPool.camera = camera;
+                rayPool.world = world;
+
+                constexpr int stripWidth = 8;
+
+                for (int x = 0; x < image.width; x += stripWidth) {
+                    rayPool.AddWork(x, stripWidth);
+                }
+
+                rayPool.Dispatch();
+                rayPool.CheckMerges();
             }
             else {
                 RasterizeRays(camera,world);
